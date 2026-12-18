@@ -43,8 +43,7 @@ export const firebaseConfig = {
 };
 
 export const ADMIN_EMAIL = 'newancholikmusicoffical@gmail.com';
-export const BRAND_LOGO_PATH = '/assets/aistudio/2_66909bc9.png';
-export const LOGIN_BG_PATH = '/src/assets/images/login_friends_bg_1797569019697.jpg';
+export const BRAND_LOGO_PATH = '/assets/aistudio/logo_46607eac.png';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -163,7 +162,7 @@ export function validateStorageSetup():
   | { ok: false; reason: string } {
   const envBucket = import.meta.env.VITE_FIREBASE_STORAGE_BUCKET as string | undefined;
   const bucket = (firebaseConfig.storageBucket || '').trim().replace(/^gs:\/\//i, '');
-  console.debug('[Bondhumela Storage Bucket]', {
+  console.debug('[Esomaz Storage Bucket]', {
     bucket: bucket || '(empty)',
     source: envBucket ? 'VITE_FIREBASE_STORAGE_BUCKET' : 'firebase-applet-config',
   });
@@ -222,7 +221,7 @@ export function mapFirebaseStorageError(error: unknown): string {
     errObj?.serverResponse ||
     (typeof customData?.serverResponse === 'string' ? customData.serverResponse : undefined);
 
-  console.warn('[Bondhumela Storage Diagnostics]', {
+  console.warn('[Esomaz Storage Diagnostics]', {
     code,
     message,
     customData,

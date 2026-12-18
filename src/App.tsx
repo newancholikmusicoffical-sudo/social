@@ -1,5 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Link,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+  useParams,
+} from 'react-router-dom';
+import {
   getRedirectResult,
   onAuthStateChanged,
   signOut,
@@ -59,7 +68,6 @@ import {
   GroupItem,
   MarketplaceItem,
   MonetizationConfig,
-  NavTab,
   NotificationItem,
   PageItem,
   PaymentConfig,
@@ -91,8 +99,156 @@ import {
 import { Modal, ToastContainer, ToastMessage, UserAvatar, VerifiedBadge } from './components/SharedUI';
 import { ShortsView } from './components/ShortsView';
 
+function ProfileRoute({
+  currentUser,
+  allUsers,
+  posts,
+  shorts,
+  friendships,
+  isAdmin,
+  onOpenProfile,
+  onStartChat,
+  onBlockUser,
+  onToast,
+}: {
+  currentUser: UserProfile;
+  allUsers: UserProfile[];
+  posts: PostItem[];
+  shorts: ShortItem[];
+  friendships: FriendshipItem[];
+  isAdmin: boolean;
+  onOpenProfile: (uid: string) => void;
+  onStartChat: (user: UserProfile) => void;
+  onBlockUser: (uid: string, name: string) => void;
+  onToast: (type: 'success' | 'error' | 'info', text: string) => void;
+}) {
+  const { uid } = useParams<{ uid?: string }>();
+  const targetUid = uid || currentUser.uid;
+  const profileUser = useMemo(
+    () => allUsers.find((u) => u.uid === targetUid) || currentUser,
+    [allUsers, targetUid, currentUser]
+  );
+
+  return (
+    <ProfileView
+      profileUser={profileUser}
+      currentUser={currentUser}
+      allUsers={allUsers}
+      posts={posts}
+      shorts={shorts}
+      friendships={friendships}
+      isAdmin={isAdmin}
+      onOpenProfile={onOpenProfile}
+      onStartChat={onStartChat}
+      onBlockUser={onBlockUser}
+      onToast={onToast}
+    />
+  );
+}
+
+function ChatRoute({
+  currentUser,
+  allUsers,
+  onOpenProfile,
+  onToast,
+}: {
+  currentUser: UserProfile;
+  allUsers: UserProfile[];
+  onOpenProfile: (uid: string) => void;
+  onToast: (type: 'success' | 'error' | 'info', text: string) => void;
+}) {
+  const { uid } = useParams<{ uid?: string }>();
+  const navigate = useNavigate();
+
+  const selectedPartner = useMemo(() => {
+    if (!uid) return null;
+    const found = allUsers.find((u) => u.uid === uid);
+    if (found) return found;
+    return {
+      uid,
+      displayName: 'ব্যবহারকারী',
+      nameLower: '',
+      photoURL: '',
+    } as UserProfile;
+  }, [uid, allUsers]);
+
+  const handleSelectPartner = useCallback(
+    (user: UserProfile | null) => {
+      if (user) {
+        navigate(`/chat/${user.uid}`);
+      } else {
+        navigate('/chat');
+      }
+    },
+    [navigate]
+  );
+
+  return (
+    <ChatView
+      currentUser={currentUser}
+      allUsers={allUsers}
+      selectedPartner={selectedPartner}
+      onSelectPartner={handleSelectPartner}
+      onOpenProfile={onOpenProfile}
+      onToast={onToast}
+    />
+  );
+}
+
+function PagesOrGroupsRoute({
+  mode,
+  currentUser,
+  allUsers,
+  pages,
+  groups,
+  posts,
+  isAdmin,
+  onOpenProfile,
+  onToast,
+}: {
+  mode: 'pages' | 'groups';
+  currentUser: UserProfile;
+  allUsers: UserProfile[];
+  pages: PageItem[];
+  groups: GroupItem[];
+  posts: PostItem[];
+  isAdmin: boolean;
+  onOpenProfile: (uid: string) => void;
+  onToast: (type: 'success' | 'error' | 'info', text: string) => void;
+}) {
+  const { pageId, groupId } = useParams<{ pageId?: string; groupId?: string }>();
+  const navigate = useNavigate();
+  const selectedId = (mode === 'pages' ? pageId : groupId) || null;
+
+  const handleSelectId = useCallback(
+    (id: string | null) => {
+      const base = mode === 'pages' ? '/pages' : '/groups';
+      navigate(id ? `${base}/${id}` : base);
+    },
+    [mode, navigate]
+  );
+
+  return (
+    <PagesAndGroupsView
+      mode={mode}
+      selectedId={selectedId}
+      onSelectId={handleSelectId}
+      currentUser={currentUser}
+      allUsers={allUsers}
+      pages={pages}
+      groups={groups}
+      posts={posts}
+      isAdmin={isAdmin}
+      onOpenProfile={onOpenProfile}
+      onToast={onToast}
+    />
+  );
+}
+
 export default function App() {
   const { t, setLang } = useLanguage();
+  const location = useLocation();
+  const navigate = useNavigate();
 
   // Auth & readiness gate
   const [authReady, setAuthReady] = useState(false);
@@ -123,14 +279,11 @@ export default function App() {
     requiredPosts: 3,
   });
 
-  // Navigation & UI state
-  const [activeTab, setActiveTab] = useState<NavTab>('feed');
-  const [selectedProfileUid, setSelectedProfileUid] = useState<string | null>(null);
-  const [selectedPageId, setSelectedPageId] = useState<string | null>(null);
-  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
-  const [selectedChatPartner, setSelectedChatPartner] = useState<UserProfile | null>(null);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [showLanguageSubView, setShowLanguageSubView] = useState(false);
+  // Search & deep link modal state
+  const [searchQuery, setSearchQuery] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('q') || '';
+  });
   const [sharedPostPreview, setSharedPostPreview] = useState<PostItem | null>(null);
 
   const onToast = useCallback((type: 'success' | 'error' | 'info', text: string) => {
@@ -144,6 +297,35 @@ export default function App() {
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
+
+  // Scroll to top and sync document.title on route change
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    const path = location.pathname;
+    let subtitle = 'হোম';
+    if (path.startsWith('/shorts')) subtitle = 'শর্টস';
+    else if (path.startsWith('/friends')) subtitle = 'বন্ধুরা';
+    else if (path.startsWith('/chat')) subtitle = 'মেসেজ';
+    else if (path.startsWith('/notifications')) subtitle = 'নোটিফিকেশন';
+    else if (path.startsWith('/search')) subtitle = 'অনুসন্ধান';
+    else if (path.startsWith('/profile')) subtitle = 'প্রোফাইল';
+    else if (path.startsWith('/pages')) subtitle = 'পেজ';
+    else if (path.startsWith('/groups')) subtitle = 'গ্রুপ';
+    else if (path.startsWith('/marketplace')) subtitle = 'মার্কেটপ্লেস';
+    else if (path.startsWith('/ads')) subtitle = 'অ্যাডস ম্যানেজার';
+    else if (path.startsWith('/creator')) subtitle = 'ক্রিয়েটর ড্যাশবোর্ড';
+    else if (path.startsWith('/saved')) subtitle = 'সেভড';
+    else if (path.startsWith('/settings/language')) subtitle = 'ভাষা';
+    else if (path.startsWith('/settings')) subtitle = 'সেটিংস ও প্রাইভেসি';
+    else if (path.startsWith('/help')) subtitle = 'হেল্প ও সাপোর্ট';
+    else if (path.startsWith('/admin')) subtitle = 'অ্যাডমিন প্যানেল';
+    else if (path.startsWith('/menu')) subtitle = 'মেনু';
+
+    document.title =
+      path === '/'
+        ? 'Esomaz — বাংলাদেশের আধুনিক সোশ্যাল মিডিয়া প্ল্যাটফর্ম'
+        : `${subtitle} | Esomaz`;
+  }, [location.pathname]);
 
   // Auth listener + redirect completion
   useEffect(() => {
@@ -189,11 +371,11 @@ export default function App() {
   // Handle ?post=id or ?short=id deep links
   useEffect(() => {
     if (!firebaseUser) return;
-    const params = new URLSearchParams(window.location.search);
+    const params = new URLSearchParams(location.search);
     const postId = params.get('post');
     const shortId = params.get('short');
     if (shortId) {
-      setActiveTab('shorts');
+      navigate('/shorts', { replace: true });
     } else if (postId) {
       const match = posts.find((p) => p.id === postId);
       if (match) {
@@ -209,7 +391,7 @@ export default function App() {
         });
       }
     }
-  }, [firebaseUser, posts]);
+  }, [firebaseUser, posts, location.search, navigate]);
 
   // Firestore listeners (only after auth is ready & user signed in)
   useEffect(() => {
@@ -576,26 +758,20 @@ export default function App() {
     [allUsers, friendIds, blockedIds]
   );
 
-  const activeProfileUser = useMemo(() => {
-    const targetUid = selectedProfileUid || currentUser?.uid;
-    if (!targetUid) return null;
-    return allUsers.find((u) => u.uid === targetUid) || currentUser;
-  }, [selectedProfileUid, allUsers, currentUser]);
+  // Route Navigation Handlers
+  const handleOpenProfile = useCallback(
+    (uid: string) => {
+      navigate(uid === currentUser?.uid ? '/profile' : `/profile/${uid}`);
+    },
+    [navigate, currentUser?.uid]
+  );
 
-  // Actions
-  const handleOpenProfile = (uid: string) => {
-    setSelectedProfileUid(uid);
-    setShowLanguageSubView(false);
-    setActiveTab('profile');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const handleStartChat = (user: UserProfile) => {
-    setSelectedChatPartner(user);
-    setShowLanguageSubView(false);
-    setActiveTab('chat');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
+  const handleStartChat = useCallback(
+    (user: UserProfile) => {
+      navigate(`/chat/${user.uid}`);
+    },
+    [navigate]
+  );
 
   const handleToggleSave = async (post: PostItem) => {
     if (!currentUser) return;
@@ -687,19 +863,11 @@ export default function App() {
         }).catch(() => undefined);
       }
       await signOut(auth);
-      setActiveTab('feed');
+      navigate('/', { replace: true });
       onToast('info', 'লগ আউট সম্পন্ন হয়েছে।');
     } catch {
       onToast('error', 'লগ আউট করতে সমস্যা হয়েছে।');
     }
-  };
-
-  const navigateTab = (tab: NavTab) => {
-    setShowLanguageSubView(false);
-    if (tab !== 'pages') setSelectedPageId(null);
-    if (tab !== 'groups') setSelectedGroupId(null);
-    setActiveTab(tab);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   // Loading gate
@@ -708,8 +876,8 @@ export default function App() {
       <div className="min-h-screen flex flex-col items-center justify-center bg-[#F0F2F5] dark:bg-slate-950 gap-3">
         <img
           src={BRAND_LOGO_PATH}
-          alt="বন্ধুমেলা"
-          className="w-16 h-16 rounded-2xl object-cover shadow-md"
+          alt="Esomaz"
+          className="w-16 h-16 rounded-2xl object-contain bg-slate-950 p-1 shadow-md"
         />
         <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">
           {t('loading')}
@@ -753,45 +921,55 @@ export default function App() {
     );
   }
 
-  const isWideView = activeTab === 'admin' || activeTab === 'creator' || activeTab === 'marketplace';
+  const pathname = location.pathname;
+  const isRouteActive = (to: string) => {
+    if (to === '/') return pathname === '/';
+    if (to === '/settings') return pathname === '/settings';
+    return pathname === to || pathname.startsWith(`${to}/`);
+  };
 
-  const leftNavItems: { id: NavTab; label: string; icon: React.ReactNode; show?: boolean }[] = [
-    { id: 'feed', label: t('home'), icon: <Home className="w-5 h-5 text-[#0866FF]" /> },
-    { id: 'shorts', label: t('shorts'), icon: <Film className="w-5 h-5 text-rose-500" /> },
-    { id: 'friends', label: t('friends'), icon: <Users className="w-5 h-5 text-sky-600" /> },
-    { id: 'chat', label: t('messages'), icon: <MessageCircle className="w-5 h-5 text-indigo-500" /> },
-    { id: 'pages', label: t('pages'), icon: <Flag className="w-5 h-5 text-amber-600" /> },
-    { id: 'groups', label: t('groups'), icon: <UsersRound className="w-5 h-5 text-teal-600" /> },
-    { id: 'marketplace', label: t('marketplace'), icon: <ShoppingBag className="w-5 h-5 text-emerald-600" /> },
-    { id: 'ads', label: t('adsManager'), icon: <Megaphone className="w-5 h-5 text-orange-600" /> },
-    { id: 'creator', label: t('creatorDashboard'), icon: <BarChart3 className="w-5 h-5 text-blue-600" /> },
-    { id: 'saved', label: t('saved'), icon: <Bookmark className="w-5 h-5 text-violet-600" /> },
-    { id: 'settings', label: t('settingsPrivacy'), icon: <Settings className="w-5 h-5 text-slate-600 dark:text-slate-300" /> },
-    { id: 'help', label: t('helpSupport'), icon: <HelpCircle className="w-5 h-5 text-cyan-600" /> },
-    { id: 'admin', label: t('adminPanel'), icon: <Shield className="w-5 h-5 text-rose-600" />, show: isAdmin },
+  const isWideView =
+    pathname.startsWith('/admin') ||
+    pathname.startsWith('/creator') ||
+    pathname.startsWith('/marketplace');
+
+  const leftNavItems: { to: string; label: string; icon: React.ReactNode; show?: boolean }[] = [
+    { to: '/', label: t('home'), icon: <Home className="w-5 h-5 text-[#0866FF]" /> },
+    { to: '/shorts', label: t('shorts'), icon: <Film className="w-5 h-5 text-rose-500" /> },
+    { to: '/friends', label: t('friends'), icon: <Users className="w-5 h-5 text-sky-600" /> },
+    { to: '/chat', label: t('messages'), icon: <MessageCircle className="w-5 h-5 text-indigo-500" /> },
+    { to: '/pages', label: t('pages'), icon: <Flag className="w-5 h-5 text-amber-600" /> },
+    { to: '/groups', label: t('groups'), icon: <UsersRound className="w-5 h-5 text-teal-600" /> },
+    { to: '/marketplace', label: t('marketplace'), icon: <ShoppingBag className="w-5 h-5 text-emerald-600" /> },
+    { to: '/ads', label: t('adsManager'), icon: <Megaphone className="w-5 h-5 text-orange-600" /> },
+    { to: '/creator', label: t('creatorDashboard'), icon: <BarChart3 className="w-5 h-5 text-blue-600" /> },
+    { to: '/saved', label: t('saved'), icon: <Bookmark className="w-5 h-5 text-violet-600" /> },
+    { to: '/settings', label: t('settingsPrivacy'), icon: <Settings className="w-5 h-5 text-slate-600 dark:text-slate-300" /> },
+    { to: '/help', label: t('helpSupport'), icon: <HelpCircle className="w-5 h-5 text-cyan-600" /> },
+    { to: '/admin', label: t('adminPanel'), icon: <Shield className="w-5 h-5 text-rose-600" />, show: isAdmin },
   ];
 
   return (
-    <div className="min-h-screen bg-[#F0F2F5] dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-20 md:pb-8">
+    <div className="min-h-screen flex flex-col bg-[#F0F2F5] dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-20 md:pb-6">
       {/* Top Navbar */}
       <header className="sticky top-0 z-40 h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-3 sm:px-5">
         <div className="max-w-7xl mx-auto h-full flex items-center justify-between gap-2 sm:gap-4">
           {/* Brand + Search */}
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => navigateTab('feed')}
-              className="flex items-center gap-2 shrink-0 cursor-pointer"
+            <Link
+              to="/"
+              className="flex items-center gap-2 shrink-0"
+              aria-label="Esomaz হোম"
             >
               <img
                 src={BRAND_LOGO_PATH}
-                alt="বন্ধুমেলা"
-                className="w-9 h-9 rounded-xl object-cover shadow-xs"
+                alt="Esomaz"
+                className="h-9 w-9 sm:h-10 sm:w-10 rounded-xl bg-slate-950 p-0.5 object-contain shadow-xs shrink-0"
               />
               <span className="font-extrabold text-lg tracking-tight text-[#0866FF] hidden sm:inline">
                 {t('brand')}
               </span>
-            </button>
+            </Link>
 
             <div className="relative w-40 sm:w-60">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -799,11 +977,11 @@ export default function App() {
                 type="search"
                 value={searchQuery}
                 onFocus={() => {
-                  if (activeTab !== 'search') setActiveTab('search');
+                  if (!pathname.startsWith('/search')) navigate('/search');
                 }}
                 onChange={(e) => {
                   setSearchQuery(e.target.value);
-                  if (activeTab !== 'search') setActiveTab('search');
+                  if (!pathname.startsWith('/search')) navigate('/search');
                 }}
                 placeholder={t('searchPlaceholder')}
                 className="w-full h-9 pl-9 pr-3 rounded-full bg-slate-100 dark:bg-slate-800 text-xs sm:text-sm outline-none focus:ring-2 focus:ring-[#0866FF]/30"
@@ -812,38 +990,36 @@ export default function App() {
           </div>
 
           {/* Center desktop navigation */}
-          <nav className="hidden md:flex items-center gap-1">
+          <nav className="hidden md:flex items-center gap-1" aria-label="প্রধান নেভিগেশন">
             {[
-              { id: 'feed' as NavTab, label: t('home'), icon: <Home className="w-5 h-5" /> },
-              { id: 'shorts' as NavTab, label: t('shorts'), icon: <Film className="w-5 h-5" /> },
-              { id: 'friends' as NavTab, label: t('friends'), icon: <Users className="w-5 h-5" /> },
-              { id: 'marketplace' as NavTab, label: t('marketplace'), icon: <ShoppingBag className="w-5 h-5" /> },
-              { id: 'menu' as NavTab, label: t('menu'), icon: <LayoutGrid className="w-5 h-5" /> },
+              { to: '/', label: t('home'), icon: <Home className="w-5 h-5" /> },
+              { to: '/shorts', label: t('shorts'), icon: <Film className="w-5 h-5" /> },
+              { to: '/friends', label: t('friends'), icon: <Users className="w-5 h-5" /> },
+              { to: '/marketplace', label: t('marketplace'), icon: <ShoppingBag className="w-5 h-5" /> },
+              { to: '/menu', label: t('menu'), icon: <LayoutGrid className="w-5 h-5" /> },
             ].map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => navigateTab(item.id)}
+              <Link
+                key={item.to}
+                to={item.to}
                 title={item.label}
-                className={`h-11 px-4 lg:px-6 rounded-xl flex items-center gap-1.5 text-xs font-bold transition-colors cursor-pointer ${
-                  activeTab === item.id
+                className={`h-11 px-4 lg:px-6 rounded-xl flex items-center gap-1.5 text-xs font-bold transition-colors ${
+                  isRouteActive(item.to)
                     ? 'text-[#0866FF] bg-[#0866FF]/10'
                     : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >
                 {item.icon}
                 <span className="hidden xl:inline">{item.label}</span>
-              </button>
+              </Link>
             ))}
           </nav>
 
           {/* Right action buttons */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => navigateTab('chat')}
-              className={`min-h-[40px] min-w-[40px] rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-                activeTab === 'chat'
+            <Link
+              to="/chat"
+              className={`min-h-[40px] min-w-[40px] rounded-full flex items-center justify-center transition-colors ${
+                isRouteActive('/chat')
                   ? 'bg-[#0866FF] text-white'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
               }`}
@@ -851,13 +1027,12 @@ export default function App() {
               aria-label={t('messages')}
             >
               <MessageCircle className="w-5 h-5" />
-            </button>
+            </Link>
 
-            <button
-              type="button"
-              onClick={() => navigateTab('notifications')}
-              className={`relative min-h-[40px] min-w-[40px] rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-                activeTab === 'notifications'
+            <Link
+              to="/notifications"
+              className={`relative min-h-[40px] min-w-[40px] rounded-full flex items-center justify-center transition-colors ${
+                isRouteActive('/notifications')
                   ? 'bg-[#0866FF] text-white'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
               }`}
@@ -870,7 +1045,7 @@ export default function App() {
                   {unreadNotifCount > 9 ? '9+' : unreadNotifCount}
                 </span>
               )}
-            </button>
+            </Link>
 
             <button
               type="button"
@@ -886,26 +1061,24 @@ export default function App() {
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={() => handleOpenProfile(currentUser.uid)}
-              className="rounded-full ring-2 ring-transparent hover:ring-[#0866FF]/40 transition-all cursor-pointer"
+            <Link
+              to="/profile"
+              className="rounded-full ring-2 ring-transparent hover:ring-[#0866FF]/40 transition-all"
               title={currentUser.displayName}
             >
               <UserAvatar src={currentUser.photoURL} name={currentUser.displayName} size={36} />
-            </button>
+            </Link>
           </div>
         </div>
       </header>
 
       {/* Main Layout */}
-      <div className="max-w-7xl mx-auto px-2.5 sm:px-4 pt-4 flex items-start gap-5">
+      <div className="flex-1 w-full max-w-7xl mx-auto px-2.5 sm:px-4 pt-4 flex items-start gap-5">
         {/* Left Desktop Sidebar */}
         <aside className="hidden lg:flex flex-col w-60 shrink-0 sticky top-18 max-h-[calc(100vh-5rem)] overflow-y-auto space-y-1 pr-1">
-          <button
-            type="button"
-            onClick={() => handleOpenProfile(currentUser.uid)}
-            className="flex items-center gap-2.5 p-2.5 rounded-xl hover:bg-white dark:hover:bg-slate-900 transition-colors text-left cursor-pointer"
+          <Link
+            to="/profile"
+            className="flex items-center gap-2.5 p-2.5 rounded-xl hover:bg-white dark:hover:bg-slate-900 transition-colors text-left"
           >
             <UserAvatar
               src={currentUser.photoURL}
@@ -917,41 +1090,36 @@ export default function App() {
               <span className="truncate">{currentUser.displayName}</span>
               {currentUser.isVerified && <VerifiedBadge size={14} />}
             </span>
-          </button>
+          </Link>
 
           {leftNavItems
             .filter((item) => item.show !== false)
             .map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => navigateTab(item.id)}
-                className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
-                  activeTab === item.id && !showLanguageSubView
+              <Link
+                key={item.to}
+                to={item.to}
+                className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors ${
+                  isRouteActive(item.to)
                     ? 'bg-white dark:bg-slate-900 text-[#0866FF] shadow-xs'
                     : 'text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-900/70'
                 }`}
               >
                 {item.icon}
                 <span className="truncate">{item.label}</span>
-              </button>
+              </Link>
             ))}
 
-          <button
-            type="button"
-            onClick={() => {
-              setShowLanguageSubView(true);
-              setActiveTab('settings');
-            }}
-            className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
-              showLanguageSubView
+          <Link
+            to="/settings/language"
+            className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors ${
+              isRouteActive('/settings/language')
                 ? 'bg-white dark:bg-slate-900 text-[#0866FF] shadow-xs'
                 : 'text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-900/70'
             }`}
           >
             <Globe className="w-5 h-5 text-emerald-600" />
             <span>{t('language')}</span>
-          </button>
+          </Link>
 
           <button
             type="button"
@@ -963,317 +1131,414 @@ export default function App() {
           </button>
         </aside>
 
-        {/* Center Main Column */}
+        {/* Center Main Column (Real Multi-Page Routes) */}
         <main className={`flex-1 min-w-0 mx-auto ${isWideView ? 'max-w-5xl' : 'max-w-2xl'}`}>
-          {activeTab === 'feed' && (
-            <FeedView
-              currentUser={currentUser}
-              allUsers={allUsers}
-              posts={posts}
-              stories={stories}
-              shorts={shorts}
-              approvedAds={approvedAds}
-              friendIds={friendIds}
-              blockedIds={blockedIds}
-              savedIds={savedIds}
-              isAdmin={isAdmin}
-              loading={postsLoading}
-              hideReactionCounts={privateInfo?.settings?.hideReactionCounts}
-              moderationBadWords={privateInfo?.settings?.moderationBadWords}
-              onOpenProfile={handleOpenProfile}
-              onOpenShorts={() => navigateTab('shorts')}
-              onToggleSave={handleToggleSave}
-              onBlockUser={handleBlockUser}
-              onToast={onToast}
-            />
-          )}
-
-          {activeTab === 'shorts' && (
-            <ShortsView
-              shorts={shorts}
-              currentUser={currentUser}
-              isAdmin={isAdmin}
-              onOpenProfile={handleOpenProfile}
-              onToast={onToast}
-            />
-          )}
-
-          {activeTab === 'friends' && (
-            <FriendsView
-              currentUser={currentUser}
-              allUsers={allUsers}
-              friendships={friendships}
-              blockedIds={blockedIds}
-              onOpenProfile={handleOpenProfile}
-              onStartChat={handleStartChat}
-              onBlockUser={handleBlockUser}
-              onToast={onToast}
-            />
-          )}
-
-          {activeTab === 'chat' && (
-            <ChatView
-              currentUser={currentUser}
-              allUsers={allUsers}
-              selectedPartner={selectedChatPartner}
-              onSelectPartner={setSelectedChatPartner}
-              onOpenProfile={handleOpenProfile}
-              onToast={onToast}
-            />
-          )}
-
-          {activeTab === 'search' && (
-            <SearchView
-              queryText={searchQuery}
-              onQueryChange={setSearchQuery}
-              currentUser={currentUser}
-              allUsers={allUsers}
-              posts={posts}
-              pages={pages}
-              groups={groups}
-              isAdmin={isAdmin}
-              onOpenProfile={handleOpenProfile}
-              onStartChat={handleStartChat}
-              onOpenPage={(id) => {
-                setSelectedPageId(id);
-                setActiveTab('pages');
-              }}
-              onOpenGroup={(id) => {
-                setSelectedGroupId(id);
-                setActiveTab('groups');
-              }}
-              onToast={onToast}
-            />
-          )}
-
-          {activeTab === 'notifications' && (
-            <NotificationsView
-              currentUser={currentUser}
-              notifications={notifications}
-              onOpenProfile={handleOpenProfile}
-              onToast={onToast}
-            />
-          )}
-
-          {activeTab === 'profile' && activeProfileUser && (
-            <ProfileView
-              profileUser={activeProfileUser}
-              currentUser={currentUser}
-              allUsers={allUsers}
-              posts={posts}
-              shorts={shorts}
-              friendships={friendships}
-              isAdmin={isAdmin}
-              onOpenProfile={handleOpenProfile}
-              onStartChat={handleStartChat}
-              onBlockUser={handleBlockUser}
-              onToast={onToast}
-            />
-          )}
-
-          {activeTab === 'pages' && (
-            <PagesAndGroupsView
-              mode="pages"
-              selectedId={selectedPageId}
-              onSelectId={setSelectedPageId}
-              currentUser={currentUser}
-              allUsers={allUsers}
-              pages={pages}
-              groups={groups}
-              posts={posts}
-              isAdmin={isAdmin}
-              onOpenProfile={handleOpenProfile}
-              onToast={onToast}
-            />
-          )}
-
-          {activeTab === 'groups' && (
-            <PagesAndGroupsView
-              mode="groups"
-              selectedId={selectedGroupId}
-              onSelectId={setSelectedGroupId}
-              currentUser={currentUser}
-              allUsers={allUsers}
-              pages={pages}
-              groups={groups}
-              posts={posts}
-              isAdmin={isAdmin}
-              onOpenProfile={handleOpenProfile}
-              onToast={onToast}
-            />
-          )}
-
-          {activeTab === 'marketplace' && (
-            <MarketplaceView
-              items={marketplaceItems}
-              currentUser={currentUser}
-              allUsers={allUsers}
-              isAdmin={isAdmin}
-              onStartChat={handleStartChat}
-              onOpenProfile={handleOpenProfile}
-              onToast={onToast}
-            />
-          )}
-
-          {activeTab === 'ads' && (
-            <AdsManagerView
-              currentUser={currentUser}
-              adPackages={adPackages}
-              myAds={myAds}
-              paymentConfig={paymentConfig}
-              onToast={onToast}
-            />
-          )}
-
-          {activeTab === 'creator' && (
-            <CreatorDashboardView
-              currentUser={currentUser}
-              privateInfo={privateInfo}
-              allUsers={allUsers}
-              posts={posts}
-              shorts={shorts}
-              pages={pages}
-              groups={groups}
-              monetizationConfig={monetizationConfig}
-              onOpenAdsManager={() => navigateTab('ads')}
-              onOpenPage={(id) => {
-                setSelectedPageId(id);
-                setActiveTab('pages');
-              }}
-              onToast={onToast}
-            />
-          )}
-
-          {activeTab === 'saved' && (
-            <SavedView savedItems={savedItems} onRemove={handleRemoveSaved} />
-          )}
-
-          {activeTab === 'settings' && (
-            showLanguageSubView ? (
-              <LanguageSwitcherView
-                currentUser={currentUser}
-                privateInfo={privateInfo}
-                onToast={onToast}
-              />
-            ) : (
-              <SettingsPrivacyView
-                currentUser={currentUser}
-                privateInfo={privateInfo}
-                blocks={blocks}
-                onUnblock={handleUnblockUser}
-                onOpenLanguage={() => setShowLanguageSubView(true)}
-                onToast={onToast}
-              />
-            )
-          )}
-
-          {activeTab === 'help' && (
-            <HelpSupportView
-              currentUser={currentUser}
-              privateInfo={privateInfo}
-              onToast={onToast}
-            />
-          )}
-
-          {activeTab === 'admin' && isAdmin && (
-            <AdminPanelView
-              currentUser={currentUser}
-              allUsers={allUsers}
-              posts={posts}
-              shorts={shorts}
-              pages={pages}
-              groups={groups}
-              marketplaceItems={marketplaceItems}
-              adPackages={adPackages}
-              paymentConfig={paymentConfig}
-              monetizationConfig={monetizationConfig}
-              onToast={onToast}
-            />
-          )}
-
-          {activeTab === 'menu' && (
-            <div className="space-y-4">
-              {/* Profile card */}
-              <button
-                type="button"
-                onClick={() => handleOpenProfile(currentUser.uid)}
-                className="w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 flex items-center gap-3 text-left shadow-xs cursor-pointer"
-              >
-                <UserAvatar
-                  src={currentUser.photoURL}
-                  name={currentUser.displayName}
-                  size={48}
-                  isOnline={currentUser.isOnline}
+          <Routes>
+            <Route
+              path="/"
+              element={
+                <FeedView
+                  currentUser={currentUser}
+                  allUsers={allUsers}
+                  posts={posts}
+                  stories={stories}
+                  shorts={shorts}
+                  approvedAds={approvedAds}
+                  friendIds={friendIds}
+                  blockedIds={blockedIds}
+                  savedIds={savedIds}
+                  isAdmin={isAdmin}
+                  loading={postsLoading}
+                  hideReactionCounts={privateInfo?.settings?.hideReactionCounts}
+                  moderationBadWords={privateInfo?.settings?.moderationBadWords}
+                  onOpenProfile={handleOpenProfile}
+                  onOpenShorts={() => navigate('/shorts')}
+                  onToggleSave={handleToggleSave}
+                  onBlockUser={handleBlockUser}
+                  onToast={onToast}
                 />
-                <div className="min-w-0 flex-1">
-                  <div className="text-base font-bold flex items-center gap-1.5">
-                    <span className="truncate">{currentUser.displayName}</span>
-                    {currentUser.isVerified && <VerifiedBadge size={15} />}
-                  </div>
-                  <div className="text-xs text-slate-500">আপনার প্রোফাইল দেখুন ও এডিট করুন</div>
-                </div>
-              </button>
+              }
+            />
 
-              {/* Grid of all sections */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                {leftNavItems
-                  .filter((item) => item.show !== false && item.id !== 'feed')
-                  .map((item) => (
+            <Route
+              path="/shorts"
+              element={
+                <ShortsView
+                  shorts={shorts}
+                  currentUser={currentUser}
+                  isAdmin={isAdmin}
+                  onOpenProfile={handleOpenProfile}
+                  onToast={onToast}
+                />
+              }
+            />
+
+            <Route
+              path="/friends"
+              element={
+                <FriendsView
+                  currentUser={currentUser}
+                  allUsers={allUsers}
+                  friendships={friendships}
+                  blockedIds={blockedIds}
+                  onOpenProfile={handleOpenProfile}
+                  onStartChat={handleStartChat}
+                  onBlockUser={handleBlockUser}
+                  onToast={onToast}
+                />
+              }
+            />
+
+            <Route
+              path="/chat"
+              element={
+                <ChatRoute
+                  currentUser={currentUser}
+                  allUsers={allUsers}
+                  onOpenProfile={handleOpenProfile}
+                  onToast={onToast}
+                />
+              }
+            />
+            <Route
+              path="/chat/:uid"
+              element={
+                <ChatRoute
+                  currentUser={currentUser}
+                  allUsers={allUsers}
+                  onOpenProfile={handleOpenProfile}
+                  onToast={onToast}
+                />
+              }
+            />
+
+            <Route
+              path="/search"
+              element={
+                <SearchView
+                  queryText={searchQuery}
+                  onQueryChange={setSearchQuery}
+                  currentUser={currentUser}
+                  allUsers={allUsers}
+                  posts={posts}
+                  pages={pages}
+                  groups={groups}
+                  isAdmin={isAdmin}
+                  onOpenProfile={handleOpenProfile}
+                  onStartChat={handleStartChat}
+                  onOpenPage={(id) => navigate(`/pages/${id}`)}
+                  onOpenGroup={(id) => navigate(`/groups/${id}`)}
+                  onToast={onToast}
+                />
+              }
+            />
+
+            <Route
+              path="/notifications"
+              element={
+                <NotificationsView
+                  currentUser={currentUser}
+                  notifications={notifications}
+                  onOpenProfile={handleOpenProfile}
+                  onToast={onToast}
+                />
+              }
+            />
+
+            <Route
+              path="/profile"
+              element={
+                <ProfileRoute
+                  currentUser={currentUser}
+                  allUsers={allUsers}
+                  posts={posts}
+                  shorts={shorts}
+                  friendships={friendships}
+                  isAdmin={isAdmin}
+                  onOpenProfile={handleOpenProfile}
+                  onStartChat={handleStartChat}
+                  onBlockUser={handleBlockUser}
+                  onToast={onToast}
+                />
+              }
+            />
+            <Route
+              path="/profile/:uid"
+              element={
+                <ProfileRoute
+                  currentUser={currentUser}
+                  allUsers={allUsers}
+                  posts={posts}
+                  shorts={shorts}
+                  friendships={friendships}
+                  isAdmin={isAdmin}
+                  onOpenProfile={handleOpenProfile}
+                  onStartChat={handleStartChat}
+                  onBlockUser={handleBlockUser}
+                  onToast={onToast}
+                />
+              }
+            />
+
+            <Route
+              path="/pages"
+              element={
+                <PagesOrGroupsRoute
+                  mode="pages"
+                  currentUser={currentUser}
+                  allUsers={allUsers}
+                  pages={pages}
+                  groups={groups}
+                  posts={posts}
+                  isAdmin={isAdmin}
+                  onOpenProfile={handleOpenProfile}
+                  onToast={onToast}
+                />
+              }
+            />
+            <Route
+              path="/pages/:pageId"
+              element={
+                <PagesOrGroupsRoute
+                  mode="pages"
+                  currentUser={currentUser}
+                  allUsers={allUsers}
+                  pages={pages}
+                  groups={groups}
+                  posts={posts}
+                  isAdmin={isAdmin}
+                  onOpenProfile={handleOpenProfile}
+                  onToast={onToast}
+                />
+              }
+            />
+
+            <Route
+              path="/groups"
+              element={
+                <PagesOrGroupsRoute
+                  mode="groups"
+                  currentUser={currentUser}
+                  allUsers={allUsers}
+                  pages={pages}
+                  groups={groups}
+                  posts={posts}
+                  isAdmin={isAdmin}
+                  onOpenProfile={handleOpenProfile}
+                  onToast={onToast}
+                />
+              }
+            />
+            <Route
+              path="/groups/:groupId"
+              element={
+                <PagesOrGroupsRoute
+                  mode="groups"
+                  currentUser={currentUser}
+                  allUsers={allUsers}
+                  pages={pages}
+                  groups={groups}
+                  posts={posts}
+                  isAdmin={isAdmin}
+                  onOpenProfile={handleOpenProfile}
+                  onToast={onToast}
+                />
+              }
+            />
+
+            <Route
+              path="/marketplace"
+              element={
+                <MarketplaceView
+                  items={marketplaceItems}
+                  currentUser={currentUser}
+                  allUsers={allUsers}
+                  isAdmin={isAdmin}
+                  onStartChat={handleStartChat}
+                  onOpenProfile={handleOpenProfile}
+                  onToast={onToast}
+                />
+              }
+            />
+
+            <Route
+              path="/ads"
+              element={
+                <AdsManagerView
+                  currentUser={currentUser}
+                  adPackages={adPackages}
+                  myAds={myAds}
+                  paymentConfig={paymentConfig}
+                  onToast={onToast}
+                />
+              }
+            />
+
+            <Route
+              path="/creator"
+              element={
+                <CreatorDashboardView
+                  currentUser={currentUser}
+                  privateInfo={privateInfo}
+                  allUsers={allUsers}
+                  posts={posts}
+                  shorts={shorts}
+                  pages={pages}
+                  groups={groups}
+                  monetizationConfig={monetizationConfig}
+                  onOpenAdsManager={() => navigate('/ads')}
+                  onOpenPage={(id) => navigate(`/pages/${id}`)}
+                  onToast={onToast}
+                />
+              }
+            />
+
+            <Route
+              path="/saved"
+              element={<SavedView savedItems={savedItems} onRemove={handleRemoveSaved} />}
+            />
+
+            <Route
+              path="/settings"
+              element={
+                <SettingsPrivacyView
+                  currentUser={currentUser}
+                  privateInfo={privateInfo}
+                  blocks={blocks}
+                  onUnblock={handleUnblockUser}
+                  onOpenLanguage={() => navigate('/settings/language')}
+                  onToast={onToast}
+                />
+              }
+            />
+            <Route
+              path="/settings/language"
+              element={
+                <LanguageSwitcherView
+                  currentUser={currentUser}
+                  privateInfo={privateInfo}
+                  onToast={onToast}
+                />
+              }
+            />
+
+            <Route
+              path="/help"
+              element={
+                <HelpSupportView
+                  currentUser={currentUser}
+                  privateInfo={privateInfo}
+                  onToast={onToast}
+                />
+              }
+            />
+
+            <Route
+              path="/admin"
+              element={
+                isAdmin ? (
+                  <AdminPanelView
+                    currentUser={currentUser}
+                    allUsers={allUsers}
+                    posts={posts}
+                    shorts={shorts}
+                    pages={pages}
+                    groups={groups}
+                    marketplaceItems={marketplaceItems}
+                    adPackages={adPackages}
+                    paymentConfig={paymentConfig}
+                    monetizationConfig={monetizationConfig}
+                    onToast={onToast}
+                  />
+                ) : (
+                  <Navigate to="/" replace />
+                )
+              }
+            />
+
+            <Route
+              path="/menu"
+              element={
+                <div className="space-y-4">
+                  {/* Profile card */}
+                  <Link
+                    to="/profile"
+                    className="w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 flex items-center gap-3 text-left shadow-xs"
+                  >
+                    <UserAvatar
+                      src={currentUser.photoURL}
+                      name={currentUser.displayName}
+                      size={48}
+                      isOnline={currentUser.isOnline}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-base font-bold flex items-center gap-1.5">
+                        <span className="truncate">{currentUser.displayName}</span>
+                        {currentUser.isVerified && <VerifiedBadge size={15} />}
+                      </div>
+                      <div className="text-xs text-slate-500">আপনার প্রোফাইল দেখুন ও এডিট করুন</div>
+                    </div>
+                  </Link>
+
+                  {/* Grid of all sections */}
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                    {leftNavItems
+                      .filter((item) => item.show !== false && item.to !== '/')
+                      .map((item) => (
+                        <Link
+                          key={item.to}
+                          to={item.to}
+                          className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 flex flex-col items-start gap-2 hover:border-[#0866FF]/40 transition-colors text-left"
+                        >
+                          {item.icon}
+                          <span className="text-sm font-bold text-slate-900 dark:text-white">
+                            {item.label}
+                          </span>
+                        </Link>
+                      ))}
+
+                    <Link
+                      to="/settings/language"
+                      className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 flex flex-col items-start gap-2 hover:border-[#0866FF]/40 transition-colors text-left"
+                    >
+                      <Globe className="w-5 h-5 text-emerald-600" />
+                      <span className="text-sm font-bold">{t('language')}</span>
+                    </Link>
+
                     <button
-                      key={item.id}
                       type="button"
-                      onClick={() => navigateTab(item.id)}
+                      onClick={handleToggleDarkMode}
                       className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 flex flex-col items-start gap-2 hover:border-[#0866FF]/40 transition-colors text-left cursor-pointer"
                     >
-                      {item.icon}
-                      <span className="text-sm font-bold text-slate-900 dark:text-white">
-                        {item.label}
+                      {privateInfo?.settings?.darkMode === 'dark' ? (
+                        <Sun className="w-5 h-5 text-amber-400" />
+                      ) : (
+                        <Moon className="w-5 h-5 text-slate-600" />
+                      )}
+                      <span className="text-sm font-bold">
+                        {privateInfo?.settings?.darkMode === 'dark' ? 'লাইট মোড' : 'ডার্ক মোড'}
                       </span>
                     </button>
-                  ))}
+                  </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowLanguageSubView(true);
-                    setActiveTab('settings');
-                  }}
-                  className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 flex flex-col items-start gap-2 hover:border-[#0866FF]/40 transition-colors text-left cursor-pointer"
-                >
-                  <Globe className="w-5 h-5 text-emerald-600" />
-                  <span className="text-sm font-bold">{t('language')}</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    className="w-full py-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-300 text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    {t('logout')}
+                  </button>
+                </div>
+              }
+            />
 
-                <button
-                  type="button"
-                  onClick={handleToggleDarkMode}
-                  className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 flex flex-col items-start gap-2 hover:border-[#0866FF]/40 transition-colors text-left cursor-pointer"
-                >
-                  {privateInfo?.settings?.darkMode === 'dark' ? (
-                    <Sun className="w-5 h-5 text-amber-400" />
-                  ) : (
-                    <Moon className="w-5 h-5 text-slate-600" />
-                  )}
-                  <span className="text-sm font-bold">
-                    {privateInfo?.settings?.darkMode === 'dark' ? 'লাইট মোড' : 'ডার্ক মোড'}
-                  </span>
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="w-full py-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-300 text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <LogOut className="w-4 h-4" />
-                {t('logout')}
-              </button>
-            </div>
-          )}
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
         </main>
 
         {/* Right Desktop Sidebar (on Feed) */}
-        {activeTab === 'feed' && (
+        {pathname === '/' && (
           <aside className="hidden xl:flex flex-col w-64 shrink-0 sticky top-18 space-y-4">
             {/* Sponsored Spotlight */}
             {approvedAds.length > 0 && (
@@ -1299,13 +1564,12 @@ export default function App() {
             <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3.5 space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-slate-500">সক্রিয় বন্ধুরা ({friendUsers.length})</span>
-                <button
-                  type="button"
-                  onClick={() => navigateTab('friends')}
-                  className="text-xs font-semibold text-[#0866FF] hover:underline cursor-pointer"
+                <Link
+                  to="/friends"
+                  className="text-xs font-semibold text-[#0866FF] hover:underline"
                 >
                   সব দেখুন
-                </button>
+                </Link>
               </div>
               {friendUsers.length === 0 ? (
                 <p className="text-xs text-slate-400 py-2">
@@ -1314,11 +1578,10 @@ export default function App() {
               ) : (
                 <div className="space-y-1">
                   {friendUsers.slice(0, 10).map((friend) => (
-                    <button
+                    <Link
                       key={friend.uid}
-                      type="button"
-                      onClick={() => handleStartChat(friend)}
-                      className="w-full flex items-center gap-2.5 p-2 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors text-left cursor-pointer"
+                      to={`/chat/${friend.uid}`}
+                      className="w-full flex items-center gap-2.5 p-2 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors text-left"
                     >
                       <UserAvatar
                         src={friend.photoURL}
@@ -1330,7 +1593,7 @@ export default function App() {
                         <span className="truncate">{friend.displayName}</span>
                         {friend.isVerified && <VerifiedBadge size={12} />}
                       </span>
-                    </button>
+                    </Link>
                   ))}
                 </div>
               )}
@@ -1339,47 +1602,67 @@ export default function App() {
         )}
       </div>
 
+      {/* Site Footer */}
+      <footer className="max-w-7xl w-full mx-auto px-4 py-6 mt-4 border-t border-slate-200/80 dark:border-slate-800/80 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+        <div className="flex items-center gap-2 font-semibold">
+          <img
+            src={BRAND_LOGO_PATH}
+            alt="Esomaz"
+            className="w-5 h-5 rounded-md object-contain bg-slate-950 p-0.5"
+          />
+          <span>© ২০২৬ Esomaz — বাংলাদেশের আধুনিক সোশ্যাল মিডিয়া প্ল্যাটফর্ম</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-4 font-medium">
+          <Link to="/" className="hover:text-[#0866FF] transition-colors">
+            {t('home')}
+          </Link>
+          <Link to="/marketplace" className="hover:text-[#0866FF] transition-colors">
+            {t('marketplace')}
+          </Link>
+          <Link to="/settings" className="hover:text-[#0866FF] transition-colors">
+            {t('settingsPrivacy')}
+          </Link>
+          <Link to="/help" className="hover:text-[#0866FF] transition-colors">
+            {t('helpSupport')}
+          </Link>
+        </div>
+      </footer>
+
       {/* Mobile Bottom Navigation Bar */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 h-15 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 items-center px-1">
-        <button
-          type="button"
-          onClick={() => navigateTab('feed')}
-          className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold cursor-pointer ${
-            activeTab === 'feed' ? 'text-[#0866FF]' : 'text-slate-500 dark:text-slate-400'
+        <Link
+          to="/"
+          className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold ${
+            isRouteActive('/') ? 'text-[#0866FF]' : 'text-slate-500 dark:text-slate-400'
           }`}
         >
           <Home className="w-5 h-5" />
           <span>{t('home')}</span>
-        </button>
+        </Link>
 
-        <button
-          type="button"
-          onClick={() => navigateTab('friends')}
-          className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold cursor-pointer ${
-            activeTab === 'friends' ? 'text-[#0866FF]' : 'text-slate-500 dark:text-slate-400'
+        <Link
+          to="/friends"
+          className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold ${
+            isRouteActive('/friends') ? 'text-[#0866FF]' : 'text-slate-500 dark:text-slate-400'
           }`}
         >
           <Users className="w-5 h-5" />
           <span>{t('friends')}</span>
-        </button>
+        </Link>
 
-        <button
-          type="button"
-          onClick={() => {
-            navigateTab('feed');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }}
-          className="min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold text-[#0866FF] cursor-pointer"
+        <Link
+          to="/"
+          onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+          className="min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold text-[#0866FF]"
         >
           <PlusSquare className="w-6 h-6" />
           <span>{t('postAction')}</span>
-        </button>
+        </Link>
 
-        <button
-          type="button"
-          onClick={() => navigateTab('notifications')}
-          className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold cursor-pointer ${
-            activeTab === 'notifications' ? 'text-[#0866FF]' : 'text-slate-500 dark:text-slate-400'
+        <Link
+          to="/notifications"
+          className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold ${
+            isRouteActive('/notifications') ? 'text-[#0866FF]' : 'text-slate-500 dark:text-slate-400'
           }`}
         >
           <div className="relative">
@@ -1391,18 +1674,17 @@ export default function App() {
             )}
           </div>
           <span>{t('notifications')}</span>
-        </button>
+        </Link>
 
-        <button
-          type="button"
-          onClick={() => navigateTab('menu')}
-          className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold cursor-pointer ${
-            activeTab === 'menu' ? 'text-[#0866FF]' : 'text-slate-500 dark:text-slate-400'
+        <Link
+          to="/menu"
+          className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold ${
+            isRouteActive('/menu') ? 'text-[#0866FF]' : 'text-slate-500 dark:text-slate-400'
           }`}
         >
           <Menu className="w-5 h-5" />
           <span>{t('menu')}</span>
-        </button>
+        </Link>
       </nav>
 
       {/* Deep-linked Shared Post Modal */}
@@ -1410,8 +1692,8 @@ export default function App() {
         open={Boolean(sharedPostPreview)}
         onClose={() => {
           setSharedPostPreview(null);
-          if (window.location.search.includes('post=')) {
-            window.history.replaceState({}, '', window.location.pathname);
+          if (location.search.includes('post=')) {
+            navigate(location.pathname, { replace: true });
           }
         }}
         title="শেয়ার করা পোস্ট"

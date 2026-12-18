@@ -407,7 +407,7 @@ export function HelpSupportView({
       {tab === 'policies' && (
         <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-5 space-y-3 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
           <h3 className="text-sm font-bold text-slate-900 dark:text-white">কমিউনিটি স্ট্যান্ডার্ড ও নীতিমালা</h3>
-          <p>১. বন্ধুমেলা-তে বিদ্বেষমূলক বক্তব্য, স্প্যাম, প্রতারণা এবং অশালীন কন্টেন্ট সম্পূর্ণ নিষিদ্ধ।</p>
+          <p>১. Esomaz-এ বিদ্বেষমূলক বক্তব্য, স্প্যাম, প্রতারণা এবং অশালীন কন্টেন্ট সম্পূর্ণ নিষিদ্ধ।</p>
           <p>২. ১-টু-১ প্রাইভেট মেসেজ শুধুমাত্র প্রেরক ও প্রাপকের জন্য সুরক্ষিত থাকে।</p>
           <p>৩. আপনার ব্যক্তিগত তথ্য (ইমেইল, ফোন, জন্মদিন, পেমেন্ট বিবরণ) গোপন রাখা হয় এবং তৃতীয় পক্ষের সাথে শেয়ার করা হয় না।</p>
         </div>

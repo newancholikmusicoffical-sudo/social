@@ -190,7 +190,7 @@ export function FriendsView({
                         {user.isVerified && <VerifiedBadge size={13} />}
                       </div>
                       <div className="text-xs text-slate-500 truncate">
-                        {user.currentCity || 'বন্ধুমেলা সদস্য'}
+                        {user.currentCity || 'Esomaz সদস্য'}
                       </div>
                     </div>
                   </button>
@@ -355,7 +355,7 @@ export function FriendsView({
                       {u.isVerified && <VerifiedBadge size={13} />}
                     </div>
                     <div className="text-xs text-slate-500 truncate">
-                      {u.bio || u.currentCity || 'বন্ধুমেলা ব্যবহারকারী'}
+                      {u.bio || u.currentCity || 'Esomaz ব্যবহারকারী'}
                     </div>
                   </div>
                 </button>

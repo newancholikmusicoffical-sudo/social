@@ -15,7 +15,7 @@ type Dict = Record<string, string>;
 
 const DICTIONARY: Record<LanguageCode, Dict> = {
   bn: {
-    brand: 'বন্ধুমেলা',
+    brand: 'Esomaz',
     home: 'হোম',
     shorts: 'শর্টস',
     friends: 'বন্ধুরা',
@@ -34,7 +34,7 @@ const DICTIONARY: Record<LanguageCode, Dict> = {
     language: 'ভাষা',
     adminPanel: 'অ্যাডমিন প্যানেল',
     logout: 'লগ আউট',
-    searchPlaceholder: 'বন্ধুমেলা-তে মানুষ, পোস্ট, পেজ খুঁজুন...',
+    searchPlaceholder: 'Esomaz-এ মানুষ, পোস্ট, পেজ খুঁজুন...',
     whatsOnYourMind: 'আপনার মনে কী আছে? বন্ধুদের সাথে শেয়ার করুন...',
     publishPost: 'পোস্ট প্রকাশ করুন',
     like: 'লাইক',
@@ -49,7 +49,7 @@ const DICTIONARY: Record<LanguageCode, Dict> = {
     edit: 'এডিট করুন',
   },
   en: {
-    brand: 'Bondhumela',
+    brand: 'Esomaz',
     home: 'Home',
     shorts: 'Shorts',
     friends: 'Friends',
@@ -68,7 +68,7 @@ const DICTIONARY: Record<LanguageCode, Dict> = {
     language: 'Language',
     adminPanel: 'Admin Panel',
     logout: 'Log out',
-    searchPlaceholder: 'Search people, posts, pages on Bondhumela...',
+    searchPlaceholder: 'Search people, posts, pages on Esomaz...',
     whatsOnYourMind: "What's on your mind? Share with friends...",
     publishPost: 'Publish Post',
     like: 'Like',
@@ -83,7 +83,7 @@ const DICTIONARY: Record<LanguageCode, Dict> = {
     edit: 'Edit',
   },
   hi: {
-    brand: 'बंधुमेला',
+    brand: 'Esomaz',
     home: 'होम',
     shorts: 'शॉर्ट्स',
     friends: 'दोस्त',
@@ -117,7 +117,7 @@ const DICTIONARY: Record<LanguageCode, Dict> = {
     edit: 'संपादित करें',
   },
   ur: {
-    brand: 'بندھومیلا',
+    brand: 'Esomaz',
     home: 'ہوم',
     shorts: 'شارٹس',
     friends: 'دوست',
@@ -151,7 +151,7 @@ const DICTIONARY: Record<LanguageCode, Dict> = {
     edit: 'ترمیم کریں',
   },
   ar: {
-    brand: 'بوندوميلا',
+    brand: 'Esomaz',
     home: 'الرئيسية',
     shorts: 'شورتس',
     friends: 'الأصدقاء',
@@ -185,7 +185,7 @@ const DICTIONARY: Record<LanguageCode, Dict> = {
     edit: 'تعديل',
   },
   es: {
-    brand: 'Bondhumela',
+    brand: 'Esomaz',
     home: 'Inicio',
     shorts: 'Shorts',
     friends: 'Amigos',
@@ -219,7 +219,7 @@ const DICTIONARY: Record<LanguageCode, Dict> = {
     edit: 'Editar',
   },
   fr: {
-    brand: 'Bondhumela',
+    brand: 'Esomaz',
     home: 'Accueil',
     shorts: 'Shorts',
     friends: 'Amis',
@@ -274,7 +274,8 @@ export function LanguageProvider({
   initialLang?: LanguageCode;
 }) {
   const [lang, setLangState] = useState<LanguageCode>(() => {
-    const saved = localStorage.getItem('bondhumela_lang') as LanguageCode | null;
+    const saved = (localStorage.getItem('esomaz_lang') ||
+      localStorage.getItem('bondhumela_lang')) as LanguageCode | null;
     if (saved && DICTIONARY[saved]) return saved;
     return initialLang || 'bn';
   });
@@ -292,7 +293,7 @@ export function LanguageProvider({
 
   const setLang = (code: LanguageCode) => {
     setLangState(code);
-    localStorage.setItem('bondhumela_lang', code);
+    localStorage.setItem('esomaz_lang', code);
   };
 
   const t = (key: string) => DICTIONARY[lang]?.[key] || DICTIONARY.bn[key] || key;

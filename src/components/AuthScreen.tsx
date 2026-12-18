@@ -15,7 +15,6 @@ import {
   db,
   googleProvider,
   handleFirestoreError,
-  LOGIN_BG_PATH,
   mapFirebaseAuthError,
   OperationType,
 } from '../firebase';
@@ -24,7 +23,7 @@ import { Modal } from './SharedUI';
 
 /**
  * Deterministic decorative QR matrix pattern styled like the login reference,
- * with the Bondhumela logo centered in the white square.
+ * with the Esomaz logo centered in the white square.
  */
 function LoginQrGraphic({ code }: { code: string }) {
   const cells = useMemo(() => {
@@ -68,11 +67,11 @@ function LoginQrGraphic({ code }: { code: string }) {
         ))}
       </div>
       <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-        <div className="w-11 h-11 rounded-full bg-white p-1 shadow-md flex items-center justify-center">
+        <div className="w-11 h-11 rounded-xl bg-white p-1 shadow-md flex items-center justify-center">
           <img
             src={BRAND_LOGO_PATH}
-            alt="বন্ধুমেলা লোগো"
-            className="w-full h-full rounded-full object-cover"
+            alt="Esomaz লোগো"
+            className="w-full h-full object-contain rounded-lg"
           />
         </div>
       </div>
@@ -88,7 +87,7 @@ export async function ensureUserDocuments(user: {
 }) {
   const userRef = doc(db, 'users', user.uid);
   const privateRef = doc(db, 'users', user.uid, 'private', 'info');
-  const displayName = (user.displayName || user.email?.split('@')[0] || 'বন্ধুমেলা ব্যবহারকারী').trim();
+  const displayName = (user.displayName || user.email?.split('@')[0] || 'Esomaz ব্যবহারকারী').trim();
   const nameLower = displayName.toLowerCase();
 
   try {
@@ -214,7 +213,7 @@ export function AuthScreen({
     try {
       const cred = await signInWithEmailAndPassword(auth, trimmedEmail, password);
       await ensureUserDocuments(cred.user);
-      onToast('success', 'বন্ধুমেলা-তে স্বাগতম!');
+      onToast('success', 'Esomaz-এ স্বাগতম!');
     } catch (err) {
       const msg = mapFirebaseAuthError(err);
       setAuthError(msg);
@@ -276,7 +275,7 @@ export function AuthScreen({
         photoURL: cred.user.photoURL,
       });
       setSignupOpen(false);
-      onToast('success', 'আপনার বন্ধুমেলা অ্যাকাউন্ট তৈরি হয়েছে!');
+      onToast('success', 'আপনার Esomaz অ্যাকাউন্ট তৈরি হয়েছে!');
     } catch (err) {
       const msg = mapFirebaseAuthError(err);
       setSignupError(msg);
@@ -315,11 +314,11 @@ export function AuthScreen({
           <div className="flex flex-col items-center text-center mb-7">
             <img
               src={BRAND_LOGO_PATH}
-              alt="বন্ধুমেলা"
-              className="w-15 h-15 rounded-full object-cover shadow-sm mb-4"
+              alt="Esomaz"
+              className="w-16 h-16 rounded-2xl object-contain shadow-sm mb-4 bg-slate-950 p-1"
             />
             <h1 className="text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
-              বন্ধুমেলা-তে লগইন করুন
+              Esomaz-এ লগইন করুন
             </h1>
           </div>
 
@@ -431,25 +430,20 @@ export function AuthScreen({
           </div>
         </div>
 
-        {/* Bottom Brand Mark (Replaced Meta completely with Bondhumela) */}
+        {/* Bottom Brand Mark */}
         <div className="pt-8 flex items-center justify-center gap-2 text-slate-700 dark:text-slate-300">
           <img
             src={BRAND_LOGO_PATH}
-            alt="বন্ধুমেলা"
-            className="w-5 h-5 rounded-full object-cover"
+            alt="Esomaz"
+            className="w-6 h-6 rounded-md object-contain bg-slate-950 p-0.5"
           />
-          <span className="text-sm font-bold tracking-tight">বন্ধুমেলা</span>
+          <span className="text-sm font-bold tracking-tight">© ২০২৬ Esomaz</span>
         </div>
       </div>
 
-      {/* Left Lifestyle & QR Panel (50% on desktop, stacked neatly below on mobile) */}
-      <div className="order-2 lg:order-1 relative w-full lg:w-1/2 min-h-[380px] lg:min-h-screen overflow-hidden flex items-center justify-center p-8">
-        <img
-          src={LOGIN_BG_PATH}
-          alt="বন্ধুমেলা কমিউনিটি"
-          className="absolute inset-0 w-full h-full object-cover"
-        />
-        <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/45 to-black/50" />
+      {/* Left QR Panel (50% on desktop, stacked neatly below on mobile) */}
+      <div className="order-2 lg:order-1 relative w-full lg:w-1/2 min-h-[380px] lg:min-h-screen overflow-hidden flex items-center justify-center p-8 bg-gradient-to-br from-slate-900 via-[#0866FF]/90 to-indigo-950">
+        <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(255,255,255,0.14),transparent_55%)]" />
 
         <div className="relative z-10 flex flex-col items-center text-center text-white max-w-xs">
           <h2 className="text-xl sm:text-2xl font-bold mb-5 drop-shadow">
@@ -469,7 +463,7 @@ export function AuthScreen({
       <Modal
         open={signupOpen}
         onClose={() => setSignupOpen(false)}
-        title="নতুন বন্ধুমেলা অ্যাকাউন্ট তৈরি করুন"
+        title="নতুন Esomaz অ্যাকাউন্ট তৈরি করুন"
       >
         <form onSubmit={handleSignup} className="space-y-4">
           {signupError && (
