@@ -25,7 +25,7 @@ import {
   UserCheck,
   UserPlus,
 } from 'lucide-react';
-import { db, uploadMediaFile } from '../firebase';
+import { db, deleteTelefyMediaByUrl, uploadMediaFile } from '../firebase';
 import { FriendshipItem, PostItem, ShortItem, UserProfile } from '../types';
 import { deterministicPairId, formatRelativeTime, normalizeUrl } from '../utils';
 import { PostCard } from './PostCard';
@@ -204,12 +204,16 @@ export function ProfileView({
 
   const handleQuickImageUpload = async (file: File, field: 'photoURL' | 'coverURL') => {
     try {
+      const previousUrl = field === 'photoURL' ? currentUser.photoURL : currentUser.coverURL;
       onToast('info', 'ছবি আপলোড হচ্ছে...');
       const url = await uploadMediaFile(file, `profiles/${currentUser.uid}`);
       await updateDoc(doc(db, 'users', currentUser.uid), {
         [field]: url,
         updatedAt: serverTimestamp(),
       });
+      if (previousUrl && previousUrl !== url) {
+        await deleteTelefyMediaByUrl(previousUrl);
+      }
       if (field === 'photoURL') setPhotoURL(url);
       else setCoverURL(url);
       onToast('success', 'ছবি আপডেট করা হয়েছে!');

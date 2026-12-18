@@ -47,6 +47,16 @@ const DICTIONARY: Record<LanguageCode, Dict> = {
     cancel: 'বাতিল',
     delete: 'ডিলিট',
     edit: 'এডিট করুন',
+    telefyUploading: 'Telefy Cloud-এ আপলোড হচ্ছে...',
+    telefyUploadFailed: 'Telefy Cloud-এ মিডিয়া আপলোড ব্যর্থ হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।',
+    telefyFileTooLargeImage: 'ছবির সাইজ সর্বোচ্চ ১০ মেগাবাইট হতে পারবে।',
+    telefyFileTooLargeVideo: 'ভিডিও ফাইলের সাইজ সর্বোচ্চ ৫০ মেগাবাইট হতে পারবে।',
+    telefyInvalidFileType: 'শুধুমাত্র ছবি (JPG, PNG, WebP, GIF) অথবা ভিডিও (MP4, WebM, MOV) ফাইল আপলোড করা যাবে।',
+    telefyEmptyFile: 'নির্বাচিত ফাইলটি খালি বা ত্রুটিপূর্ণ। অনুগ্রহ করে অন্য একটি ফাইল বেছে নিন।',
+    telefyMissingConfig: 'সার্ভারে Telefy Cloud এনভায়রনমেন্ট ভ্যারিয়েবল (TELEFY_API_URL / TELEFY_API_KEY / TELEFY_BACKUP_CHANNEL_ID) কনফিগার করা নেই।',
+    telefyAuthRequired: 'ফাইল আপলোড করতে অনুগ্রহ করে আপনার অ্যাকাউন্টে সাইন ইন করুন।',
+    telefyNetworkError: 'নেটওয়ার্ক সমস্যার কারণে Telefy Cloud-এ আপলোড সম্পন্ন হয়নি।',
+    telefyAdminOnly: 'এই কাজটি শুধুমাত্র অ্যাডমিন করতে পারবেন।',
   },
   en: {
     brand: 'Esomaz',
@@ -81,6 +91,16 @@ const DICTIONARY: Record<LanguageCode, Dict> = {
     cancel: 'Cancel',
     delete: 'Delete',
     edit: 'Edit',
+    telefyUploading: 'Uploading to Telefy Cloud...',
+    telefyUploadFailed: 'Media upload to Telefy Cloud failed. Please try again.',
+    telefyFileTooLargeImage: 'Image file size must not exceed 10 MB.',
+    telefyFileTooLargeVideo: 'Video file size must not exceed 50 MB.',
+    telefyInvalidFileType: 'Only image (JPG, PNG, WebP, GIF) or video (MP4, WebM, MOV) files are allowed.',
+    telefyEmptyFile: 'The selected file is empty or corrupted. Please choose another file.',
+    telefyMissingConfig: 'Telefy Cloud server environment variables (TELEFY_API_URL / TELEFY_API_KEY / TELEFY_BACKUP_CHANNEL_ID) are missing.',
+    telefyAuthRequired: 'Please sign in to your account to upload media.',
+    telefyNetworkError: 'Network error while uploading to Telefy Cloud. Please check your connection.',
+    telefyAdminOnly: 'Only administrators can perform this action.',
   },
   hi: {
     brand: 'Esomaz',
@@ -307,4 +327,15 @@ export function LanguageProvider({
 
 export function useLanguage() {
   return useContext(LanguageContext);
+}
+
+export function translateKey(key: string): string {
+  try {
+    const saved = (localStorage.getItem('esomaz_lang') ||
+      localStorage.getItem('bondhumela_lang') ||
+      'bn') as LanguageCode;
+    return DICTIONARY[saved]?.[key] || DICTIONARY.bn[key] || DICTIONARY.en[key] || key;
+  } catch {
+    return DICTIONARY.bn[key] || DICTIONARY.en[key] || key;
+  }
 }

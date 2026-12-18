@@ -458,3 +458,19 @@ export interface SavedItem {
   snapshot?: Record<string, unknown>;
   createdAt?: unknown;
 }
+
+export interface TelefyBackupRecord {
+  backupId: string;
+  fileId: string;
+  url: string;
+  itemCount: number;
+  mediaCount?: number;
+  createdAt: string;
+}
+
+export interface TelefyBackupMeta {
+  totalBackups?: number;
+  backups?: TelefyBackupRecord[];
+  updatedAt?: unknown;
+}
+

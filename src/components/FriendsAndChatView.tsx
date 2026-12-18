@@ -27,7 +27,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType, uploadMediaFile } from '../firebase';
+import { db, handleFirestoreError, OperationType, uploadMediaFile, validateMediaFile } from '../firebase';
 import { ChatMessage, ChatThread, FriendshipItem, UserProfile } from '../types';
 import { deterministicPairId, formatRelativeTime, sortByNewest, toMillis } from '../utils';
 import { UserAvatar, VerifiedBadge } from './SharedUI';
@@ -786,7 +786,20 @@ export function ChatView({
                   type="file"
                   accept="image/*"
                   className="hidden"
-                  onChange={(e) => setImageFile(e.target.files?.[0] || null)}
+                  onChange={(e) => {
+                    const picked = e.target.files?.[0] || null;
+                    if (!picked) {
+                      setImageFile(null);
+                      return;
+                    }
+                    try {
+                      validateMediaFile(picked);
+                      setImageFile(picked);
+                    } catch (err) {
+                      onToast('error', err instanceof Error ? err.message : 'অবৈধ ছবি ফাইল।');
+                      e.target.value = '';
+                    }
+                  }}
                 />
               </label>
               <button

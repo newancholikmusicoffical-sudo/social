@@ -28,7 +28,7 @@ import {
   ShieldBan,
   Trash2,
 } from 'lucide-react';
-import { auth, db, handleFirestoreError, mapFirebaseAuthError, OperationType, uploadMediaFile } from '../firebase';
+import { auth, db, handleFirestoreError, mapFirebaseAuthError, OperationType, uploadMediaFile, validateMediaFile } from '../firebase';
 import { LANGUAGE_OPTIONS, useLanguage } from '../i18n';
 import {
   BlockItem,
@@ -390,7 +390,20 @@ export function HelpSupportView({
             <input
               type="file"
               accept="image/*"
-              onChange={(e) => setScreenshotFile(e.target.files?.[0] || null)}
+              onChange={(e) => {
+                const picked = e.target.files?.[0] || null;
+                if (!picked) {
+                  setScreenshotFile(null);
+                  return;
+                }
+                try {
+                  validateMediaFile(picked);
+                  setScreenshotFile(picked);
+                } catch (err) {
+                  onToast('error', err instanceof Error ? err.message : 'অবৈধ ছবি ফাইল।');
+                  e.target.value = '';
+                }
+              }}
               className="text-xs"
             />
           </div>

@@ -5,8 +5,8 @@ import {
   serverTimestamp,
   writeBatch,
 } from 'firebase/firestore';
-import { Check, CreditCard, Megaphone, Sparkles } from 'lucide-react';
-import { db } from '../firebase';
+import { Check, CreditCard, Megaphone, Sparkles, UploadCloud } from 'lucide-react';
+import { db, uploadMediaFile, validateMediaFile } from '../firebase';
 import {
   AdCampaign,
   AdPackage,
@@ -47,6 +47,8 @@ export function AdsManagerView({
   const [targetUrl, setTargetUrl] = useState('');
   const [description, setDescription] = useState('');
   const [mediaUrl, setMediaUrl] = useState('');
+  const [bannerFile, setBannerFile] = useState<File | null>(null);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const [mediaType, setMediaType] = useState<'image' | 'video'>('image');
   const [customBudget, setCustomBudget] = useState('250');
   const [customDays, setCustomDays] = useState('3');
@@ -89,7 +91,19 @@ export function AdsManagerView({
     }
 
     setSubmitting(true);
+    setUploadProgress(0);
     try {
+      let resolvedMediaUrl = mediaUrl.trim();
+      let resolvedMediaType = mediaType;
+      if (bannerFile) {
+        resolvedMediaUrl = await uploadMediaFile(
+          bannerFile,
+          `ads/${currentUser.uid}`,
+          (pct) => setUploadProgress(pct)
+        );
+        resolvedMediaType = bannerFile.type.startsWith('video/') ? 'video' : 'image';
+      }
+
       const adRef = doc(collection(db, 'ads'));
       const payRef = doc(db, 'adPayments', adRef.id);
       const batch = writeBatch(db);
@@ -100,8 +114,8 @@ export function AdsManagerView({
         title: title.trim(),
         targetUrl: targetUrl.trim(),
         description: description.trim(),
-        mediaURL: mediaUrl.trim(),
-        mediaType,
+        mediaURL: resolvedMediaUrl,
+        mediaType: resolvedMediaType,
         packageId: selectedPackage?.id || '',
         packageName: selectedPackage?.name || 'কাস্টম বাজেট',
         budget: effectiveBudget,
@@ -133,11 +147,13 @@ export function AdsManagerView({
       setTargetUrl('');
       setDescription('');
       setMediaUrl('');
+      setBannerFile(null);
+      setUploadProgress(0);
       setSenderNumber('');
       setTrxId('');
       onToast('success', 'বিজ্ঞাপন ও পেমেন্ট TrxID জমা হয়েছে! অ্যাডমিন অনুমোদন করলে ফিডে লাইভ হবে।');
-    } catch {
-      onToast('error', 'বিজ্ঞাপন জমা দেওয়া যায়নি।');
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'বিজ্ঞাপন জমা দেওয়া যায়নি।');
     } finally {
       setSubmitting(false);
     }
@@ -263,22 +279,46 @@ export function AdsManagerView({
           className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
         />
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <input
-            type="url"
-            value={mediaUrl}
-            onChange={(e) => setMediaUrl(e.target.value)}
-            placeholder="ব্যানার ছবি বা ভিডিও URL"
-            className="sm:col-span-2 h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-          />
-          <select
-            value={mediaType}
-            onChange={(e) => setMediaType(e.target.value as 'image' | 'video')}
-            className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-          >
-            <option value="image">ছবি (Image)</option>
-            <option value="video">ভিডিও (Video)</option>
-          </select>
+        <div className="space-y-2">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <input
+              type="url"
+              value={mediaUrl}
+              onChange={(e) => setMediaUrl(e.target.value)}
+              placeholder="ব্যানার ছবি বা ভিডিও URL"
+              className="sm:col-span-2 h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+            />
+            <select
+              value={mediaType}
+              onChange={(e) => setMediaType(e.target.value as 'image' | 'video')}
+              className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+            >
+              <option value="image">ছবি (Image)</option>
+              <option value="video">ভিডিও (Video)</option>
+            </select>
+          </div>
+          <label className="flex items-center gap-2 h-10 px-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold cursor-pointer">
+            <UploadCloud className="w-4 h-4 text-[#0866FF]" />
+            <span>{bannerFile ? bannerFile.name : 'অথবা ব্যানার ছবি/ভিডিও আপলোড করুন (Telefy Cloud)'}</span>
+            <input
+              type="file"
+              accept="image/*,video/*"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0] || null;
+                if (!f) { setBannerFile(null); return; }
+                try { validateMediaFile(f); setBannerFile(f); } catch (err) {
+                  setBannerFile(null);
+                  onToast('error', err instanceof Error ? err.message : 'অবৈধ মিডিয়া ফাইল।');
+                }
+              }}
+            />
+          </label>
+          {uploadProgress > 0 && uploadProgress < 100 && (
+            <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+              <div className="h-full bg-[#0866FF]" style={{ width: `${uploadProgress}%` }} />
+            </div>
+          )}
         </div>
 
         {selectedPackageId === 'custom' && (

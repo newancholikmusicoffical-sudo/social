@@ -11,23 +11,40 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  AlertTriangle,
   BadgeCheck,
   Check,
+  Cloud,
   Coins,
   CreditCard,
+  Database,
   Flag,
+  HardDrive,
   LayoutDashboard,
   Megaphone,
   Package,
   Pin,
   Plus,
+  RefreshCw,
+  RotateCcw,
   Shield,
   ShoppingBag,
   Trash2,
   Users,
   X,
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  db,
+  deleteTelefyMediaBatch,
+  deleteTelefyMediaByUrl,
+  extractTelefyFileId,
+  fetchTelefyBackupPreview,
+  fetchTelefyStatus,
+  handleFirestoreError,
+  OperationType,
+  TelefyConnectionStatus,
+  triggerTelefyBackup,
+} from '../firebase';
 import {
   AdCampaign,
   AdPackage,
@@ -42,12 +59,15 @@ import {
   PostItem,
   ReportItem,
   ShortItem,
+  StoryItem,
   SupportTicket,
+  TelefyBackupMeta,
+  TelefyBackupRecord,
   UserProfile,
   VerificationRequest,
   WithdrawalRequest,
 } from '../types';
-import { sortByNewest } from '../utils';
+import { sortByNewest, toMillis } from '../utils';
 import { UserAvatar, VerifiedBadge } from './SharedUI';
 
 type AdminTab =
@@ -61,13 +81,31 @@ type AdminTab =
   | 'payments'
   | 'monetization'
   | 'verification'
-  | 'reports';
+  | 'reports'
+  | 'storage';
+
+function serializeForBackup<T extends Record<string, unknown>>(items: T[]): Record<string, unknown>[] {
+  return items.map((item) => {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(item)) {
+      if (v === undefined) continue;
+      if (k === 'createdAt' || k === 'updatedAt' || k === 'expiresAt') {
+        const ms = toMillis(v);
+        out[k] = ms > 0 ? new Date(ms).toISOString() : v;
+      } else {
+        out[k] = v;
+      }
+    }
+    return out;
+  });
+}
 
 export function AdminPanelView({
   currentUser,
   allUsers,
   posts,
   shorts,
+  stories = [],
   pages,
   groups,
   marketplaceItems,
@@ -80,6 +118,7 @@ export function AdminPanelView({
   allUsers: UserProfile[];
   posts: PostItem[];
   shorts: ShortItem[];
+  stories?: StoryItem[];
   pages: PageItem[];
   groups: GroupItem[];
   marketplaceItems: MarketplaceItem[];
@@ -99,6 +138,21 @@ export function AdminPanelView({
   const [reports, setReports] = useState<ReportItem[]>([]);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [revenueLedger, setRevenueLedger] = useState<AdminRevenueEntry[]>([]);
+
+  // Telefy Cloud Storage & Backup state
+  const [telefyStatus, setTelefyStatus] = useState<TelefyConnectionStatus | null>(null);
+  const [statusLoading, setStatusLoading] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [backupMeta, setBackupMeta] = useState<TelefyBackupMeta | null>(null);
+  const [backingUp, setBackingUp] = useState(false);
+  const [restoreFileIdInput, setRestoreFileIdInput] = useState('');
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [backupPreview, setBackupPreview] = useState<Awaited<
+    ReturnType<typeof fetchTelefyBackupPreview>
+  > | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const [confirmDeleteUserUid, setConfirmDeleteUserUid] = useState<string | null>(null);
+  const [deletingUserUid, setDeletingUserUid] = useState<string | null>(null);
 
   // Announcement form
   const [announceText, setAnnounceText] = useState('');
@@ -186,14 +240,354 @@ export function AdminPanelView({
         (s) => setRevenueLedger(sortByNewest(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AdminRevenueEntry, 'id'>) })))),
         (err) => handleFirestoreError(err, OperationType.LIST, 'adminRevenue')
       ),
+      onSnapshot(
+        doc(db, 'settings', 'telefyBackupMeta'),
+        (snap) => {
+          setBackupMeta(snap.exists() ? (snap.data() as TelefyBackupMeta) : null);
+        },
+        (err) => handleFirestoreError(err, OperationType.GET, 'settings/telefyBackupMeta')
+      ),
     ];
     return () => subs.forEach((u) => u());
   }, []);
+
+  const refreshTelefyStatus = async () => {
+    setStatusLoading(true);
+    setStatusError(null);
+    try {
+      const status = await fetchTelefyStatus();
+      setTelefyStatus(status);
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'Telefy Cloud স্ট্যাটাস লোড করা যায়নি।');
+    } finally {
+      setStatusLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (tab === 'storage') {
+      void refreshTelefyStatus();
+    }
+  }, [tab]);
+
+  const activeTelefyUrls = useMemo(() => {
+    const seenIds = new Set<string>();
+    const urls: string[] = [];
+    const collect = (candidate?: string | null) => {
+      if (!candidate) return;
+      const fid = extractTelefyFileId(candidate);
+      if (fid && !seenIds.has(fid)) {
+        seenIds.add(fid);
+        urls.push(candidate);
+      }
+    };
+
+    allUsers.forEach((u) => {
+      collect(u.photoURL);
+      collect(u.coverURL);
+    });
+    posts.forEach((p) => {
+      collect(p.mediaURL);
+      p.mediaURLs?.forEach(collect);
+    });
+    shorts.forEach((s) => collect(s.videoURL));
+    stories.forEach((st) => collect(st.mediaURL));
+    pages.forEach((pg) => {
+      collect(pg.profileImage);
+      collect(pg.coverImage);
+    });
+    groups.forEach((g) => {
+      collect(g.profileImage);
+      collect(g.coverImage);
+    });
+    marketplaceItems.forEach((m) => m.imageURLs?.forEach(collect));
+    allAds.forEach((ad) => collect(ad.mediaURL));
+    verifications.forEach((v) => collect(v.documentImageURL));
+
+    return urls;
+  }, [allUsers, posts, shorts, stories, pages, groups, marketplaceItems, allAds, verifications]);
 
   const totalPlatformShare = useMemo(
     () => revenueLedger.reduce((s, r) => s + (r.platformShare || 0), 0),
     [revenueLedger]
   );
+
+  const handleDeletePostAdmin = async (p: PostItem) => {
+    try {
+      await deleteDoc(doc(db, 'posts', p.id));
+      await deleteTelefyMediaBatch([p.mediaURL, ...(p.mediaURLs || [])]);
+      onToast('success', 'পোস্ট ও সংযুক্ত মিডিয়া ডিলিট হয়েছে।');
+    } catch {
+      onToast('error', 'পোস্ট ডিলিট করা যায়নি।');
+    }
+  };
+
+  const handleDeleteShortAdmin = async (s: ShortItem) => {
+    try {
+      await deleteDoc(doc(db, 'shorts', s.id));
+      await deleteTelefyMediaByUrl(s.videoURL);
+      onToast('success', 'শর্টস ভিডিও ডিলিট হয়েছে।');
+    } catch {
+      onToast('error', 'শর্টস ডিলিট করা যায়নি।');
+    }
+  };
+
+  const handleDeletePageAdmin = async (pg: PageItem) => {
+    try {
+      await deleteDoc(doc(db, 'pages', pg.id));
+      await deleteTelefyMediaBatch([pg.profileImage, pg.coverImage]);
+      onToast('success', 'পেজ ও এর মিডিয়া ডিলিট হয়েছে।');
+    } catch {
+      onToast('error', 'পেজ ডিলিট করা যায়নি।');
+    }
+  };
+
+  const handleDeleteGroupAdmin = async (g: GroupItem) => {
+    try {
+      await deleteDoc(doc(db, 'groups', g.id));
+      await deleteTelefyMediaBatch([g.profileImage, g.coverImage]);
+      onToast('success', 'গ্রুপ ও এর মিডিয়া ডিলিট হয়েছে।');
+    } catch {
+      onToast('error', 'গ্রুপ ডিলিট করা যায়নি।');
+    }
+  };
+
+  const handleDeleteMarketplaceAdmin = async (m: MarketplaceItem) => {
+    try {
+      await deleteDoc(doc(db, 'marketplace', m.id));
+      await deleteTelefyMediaBatch(m.imageURLs || []);
+      onToast('success', 'মার্কেটপ্লেস আইটেম ও ছবি ডিলিট হয়েছে।');
+    } catch {
+      onToast('error', 'আইটেম ডিলিট করা যায়নি।');
+    }
+  };
+
+  const handleCascadeDeleteUser = async (u: UserProfile) => {
+    if (u.uid === currentUser.uid) return;
+    setDeletingUserUid(u.uid);
+    try {
+      const userPosts = posts.filter((p) => p.authorId === u.uid);
+      const userShorts = shorts.filter((s) => s.authorId === u.uid);
+      const userStories = stories.filter((st) => st.authorId === u.uid);
+      const userMarket = marketplaceItems.filter((m) => m.sellerId === u.uid);
+      const userPages = pages.filter((pg) => pg.creatorId === u.uid);
+      const userGroups = groups.filter((g) => g.creatorId === u.uid);
+
+      const mediaToClean: (string | undefined | null)[] = [
+        u.photoURL,
+        u.coverURL,
+        ...userPosts.flatMap((p) => [p.mediaURL, ...(p.mediaURLs || [])]),
+        ...userShorts.map((s) => s.videoURL),
+        ...userStories.map((st) => st.mediaURL),
+        ...userMarket.flatMap((m) => m.imageURLs || []),
+        ...userPages.flatMap((pg) => [pg.profileImage, pg.coverImage]),
+        ...userGroups.flatMap((g) => [g.profileImage, g.coverImage]),
+      ];
+
+      await Promise.all([
+        ...userPosts.map((p) => deleteDoc(doc(db, 'posts', p.id))),
+        ...userShorts.map((s) => deleteDoc(doc(db, 'shorts', s.id))),
+        ...userStories.map((st) => deleteDoc(doc(db, 'stories', st.id))),
+        ...userMarket.map((m) => deleteDoc(doc(db, 'marketplace', m.id))),
+        ...userPages.map((pg) => deleteDoc(doc(db, 'pages', pg.id))),
+        ...userGroups.map((g) => deleteDoc(doc(db, 'groups', g.id))),
+      ]);
+
+      try {
+        await deleteDoc(doc(db, 'users', u.uid, 'private', 'info'));
+      } catch {
+        // Private subdoc may not exist
+      }
+      await deleteDoc(doc(db, 'users', u.uid));
+      await deleteTelefyMediaBatch(mediaToClean);
+
+      setConfirmDeleteUserUid(null);
+      onToast('success', `${u.displayName}-এর অ্যাকাউন্ট ও সকল কন্টেন্ট/মিডিয়া ডিলিট হয়েছে।`);
+    } catch {
+      onToast('error', 'ইউজার ও কন্টেন্ট সম্পূর্ণ ডিলিট করা যায়নি।');
+    } finally {
+      setDeletingUserUid(null);
+    }
+  };
+
+  const handleManualBackup = async () => {
+    setBackingUp(true);
+    try {
+      const result = await triggerTelefyBackup({
+        posts: serializeForBackup(posts as unknown as Record<string, unknown>[]),
+        shorts: serializeForBackup(shorts as unknown as Record<string, unknown>[]),
+        stories: serializeForBackup(stories as unknown as Record<string, unknown>[]),
+        pages: serializeForBackup(pages as unknown as Record<string, unknown>[]),
+        groups: serializeForBackup(groups as unknown as Record<string, unknown>[]),
+        marketplace: serializeForBackup(marketplaceItems as unknown as Record<string, unknown>[]),
+        mediaRefs: activeTelefyUrls,
+      });
+
+      const newRecord: TelefyBackupRecord = {
+        backupId: result.backupId,
+        fileId: result.fileId,
+        url: result.url,
+        itemCount: result.itemCount,
+        mediaCount: activeTelefyUrls.length,
+        createdAt: result.createdAt,
+      };
+      const prevBackups = backupMeta?.backups || [];
+      await setDoc(doc(db, 'settings', 'telefyBackupMeta'), {
+        totalBackups: (backupMeta?.totalBackups ?? prevBackups.length) + 1,
+        backups: [newRecord, ...prevBackups.filter((b) => b.fileId !== newRecord.fileId)].slice(0, 20),
+        updatedAt: serverTimestamp(),
+      });
+
+      onToast('success', `Telefy Cloud ব্যাকআপ সম্পন্ন হয়েছে (${result.itemCount}টি আইটেম)।`);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'ব্যাকআপ নেওয়া যায়নি।');
+    } finally {
+      setBackingUp(false);
+    }
+  };
+
+  const handlePreviewBackup = async (targetFileId: string) => {
+    const cleanId = targetFileId.trim();
+    if (!cleanId) {
+      onToast('error', 'ব্যাকআপ File ID দিন।');
+      return;
+    }
+    setPreviewLoading(true);
+    try {
+      const preview = await fetchTelefyBackupPreview(cleanId);
+      setBackupPreview(preview);
+      setRestoreFileIdInput(cleanId);
+      onToast('info', 'ব্যাকআপ প্রিভিউ লোড হয়েছে।');
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'ব্যাকআপ প্রিভিউ পাওয়া যায়নি।');
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const handleRestoreMissingContent = async () => {
+    if (!backupPreview?.backup) return;
+    setRestoring(true);
+    try {
+      const existingPostIds = new Set(posts.map((p) => p.id));
+      const existingShortIds = new Set(shorts.map((s) => s.id));
+      let restoredCount = 0;
+
+      const backedPosts = Array.isArray(backupPreview.backup.posts) ? backupPreview.backup.posts : [];
+      for (const raw of backedPosts) {
+        const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+        if (!id || existingPostIds.has(id)) continue;
+
+        const mediaType =
+          raw.mediaType === 'image' ||
+          raw.mediaType === 'video' ||
+          raw.mediaType === 'link' ||
+          raw.mediaType === 'short'
+            ? raw.mediaType
+            : 'none';
+        const privacy =
+          raw.privacy === 'friends' || raw.privacy === 'only_me' ? raw.privacy : 'public';
+        const authorName =
+          typeof raw.authorName === 'string' && raw.authorName.trim()
+            ? raw.authorName.trim().slice(0, 100)
+            : currentUser.displayName;
+        const mediaURLs = Array.isArray(raw.mediaURLs)
+          ? raw.mediaURLs.filter((u): u is string => typeof u === 'string' && u.length > 0).slice(0, 6)
+          : [];
+
+        const payload: Record<string, unknown> = {
+          authorId: currentUser.uid,
+          authorName,
+          authorPhoto: typeof raw.authorPhoto === 'string' ? raw.authorPhoto.slice(0, 2000) : '',
+          authorVerified: Boolean(raw.authorVerified),
+          text: typeof raw.text === 'string' ? raw.text.slice(0, 5000) : '',
+          mediaURL: typeof raw.mediaURL === 'string' ? raw.mediaURL.slice(0, 2000) : '',
+          mediaType,
+          privacy,
+          likesCount: typeof raw.likesCount === 'number' && raw.likesCount >= 0 ? raw.likesCount : 0,
+          commentsCount:
+            typeof raw.commentsCount === 'number' && raw.commentsCount >= 0 ? raw.commentsCount : 0,
+          shareCount: typeof raw.shareCount === 'number' && raw.shareCount >= 0 ? raw.shareCount : 0,
+          viewsCount: typeof raw.viewsCount === 'number' && raw.viewsCount >= 0 ? raw.viewsCount : 0,
+          reactionCounts:
+            raw.reactionCounts && typeof raw.reactionCounts === 'object' ? raw.reactionCounts : {},
+          isAnnouncement: Boolean(raw.isAnnouncement),
+          isShort: Boolean(raw.isShort),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (mediaURLs.length > 0) {
+          payload.mediaURLs = mediaURLs;
+        }
+        if (typeof raw.feeling === 'string' && raw.feeling) {
+          payload.feeling = raw.feeling.slice(0, 80);
+        }
+        if (typeof raw.bgColor === 'string' && raw.bgColor) {
+          payload.bgColor = raw.bgColor.slice(0, 40);
+        }
+        if (typeof raw.linkUrl === 'string' && raw.linkUrl) {
+          payload.linkUrl = raw.linkUrl.slice(0, 2000);
+        }
+        if (raw.linkType === 'youtube' || raw.linkType === 'video' || raw.linkType === 'web') {
+          payload.linkType = raw.linkType;
+        }
+
+        if (/^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
+          await setDoc(doc(db, 'posts', id), payload);
+        } else {
+          await addDoc(collection(db, 'posts'), payload);
+        }
+        restoredCount += 1;
+      }
+
+      const backedShorts = Array.isArray(backupPreview.backup.shorts) ? backupPreview.backup.shorts : [];
+      for (const raw of backedShorts) {
+        const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+        if (!id || existingShortIds.has(id)) continue;
+        const videoURL = typeof raw.videoURL === 'string' ? raw.videoURL.trim() : '';
+        if (!videoURL) continue;
+
+        const sourceType =
+          raw.sourceType === 'youtube' || raw.sourceType === 'url' ? raw.sourceType : 'storage';
+        const payload: Record<string, unknown> = {
+          authorId: currentUser.uid,
+          authorName:
+            typeof raw.authorName === 'string' && raw.authorName.trim()
+              ? raw.authorName.trim().slice(0, 100)
+              : currentUser.displayName,
+          authorPhoto: typeof raw.authorPhoto === 'string' ? raw.authorPhoto.slice(0, 2000) : '',
+          authorVerified: Boolean(raw.authorVerified),
+          title: typeof raw.title === 'string' ? raw.title.slice(0, 500) : '',
+          videoURL: videoURL.slice(0, 2000),
+          sourceType,
+          likesCount: typeof raw.likesCount === 'number' && raw.likesCount >= 0 ? raw.likesCount : 0,
+          commentsCount:
+            typeof raw.commentsCount === 'number' && raw.commentsCount >= 0 ? raw.commentsCount : 0,
+          shareCount: typeof raw.shareCount === 'number' && raw.shareCount >= 0 ? raw.shareCount : 0,
+          viewsCount: typeof raw.viewsCount === 'number' && raw.viewsCount >= 0 ? raw.viewsCount : 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+
+        if (/^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
+          await setDoc(doc(db, 'shorts', id), payload);
+        } else {
+          await addDoc(collection(db, 'shorts'), payload);
+        }
+        restoredCount += 1;
+      }
+
+      if (restoredCount === 0) {
+        onToast('info', 'ব্যাকআপের সকল পোস্ট ও শর্টস ইতিমধ্যেই Firestore-এ বিদ্যমান।');
+      } else {
+        onToast('success', `${restoredCount}টি মিসিং পোস্ট/শর্টস সফলভাবে রিস্টোর হয়েছে!`);
+      }
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'রিস্টোর করতে সমস্যা হয়েছে।');
+    } finally {
+      setRestoring(false);
+    }
+  };
 
   const postAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -404,6 +798,7 @@ export function AdminPanelView({
     { id: 'monetization', label: 'মনিটাইজেশন ও উইথড্র', icon: <Coins className="w-4 h-4" /> },
     { id: 'verification', label: 'ব্লু ব্যাজ কিউ', icon: <BadgeCheck className="w-4 h-4" /> },
     { id: 'reports', label: 'রিপোর্ট ও সাপোর্ট', icon: <Flag className="w-4 h-4" /> },
+    { id: 'storage', label: 'স্টোরেজ ও ব্যাকআপ', icon: <HardDrive className="w-4 h-4" /> },
   ];
 
   return (
@@ -543,13 +938,34 @@ export function AdminPanelView({
                         {u.isBanned ? 'আনব্যান' : 'ব্লক/ব্যান'}
                       </button>
                       {u.uid !== currentUser.uid && (
-                        <button
-                          type="button"
-                          onClick={() => deleteDoc(doc(db, 'users', u.uid))}
-                          className="p-1.5 rounded-full text-rose-600 hover:bg-rose-50"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        confirmDeleteUserUid === u.uid ? (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={deletingUserUid === u.uid}
+                              onClick={() => void handleCascadeDeleteUser(u)}
+                              className="px-2.5 py-1 rounded-full bg-rose-600 text-white text-[11px] font-bold disabled:opacity-50"
+                            >
+                              {deletingUserUid === u.uid ? 'ডিলিট হচ্ছে...' : 'নিশ্চিত ডিলিট'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteUserUid(null)}
+                              className="px-2 py-1 rounded-full bg-slate-200 dark:bg-slate-700 text-[11px] font-semibold"
+                            >
+                              বাতিল
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteUserUid(u.uid)}
+                            title="ইউজার ও তার সকল পোস্ট/মিডিয়া ডিলিট করুন"
+                            className="p-1.5 rounded-full text-rose-600 hover:bg-rose-50"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )
                       )}
                     </div>
                   </div>
@@ -570,7 +986,7 @@ export function AdminPanelView({
                   </span>
                   <button
                     type="button"
-                    onClick={() => deleteDoc(doc(db, 'posts', p.id))}
+                    onClick={() => void handleDeletePostAdmin(p)}
                     className="px-2.5 py-1 rounded-full bg-rose-600 text-white"
                   >
                     ডিলিট
@@ -584,7 +1000,7 @@ export function AdminPanelView({
               {shorts.map((s) => (
                 <div key={s.id} className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 text-xs">
                   <span>Short: {s.title || s.authorName}</span>
-                  <button type="button" onClick={() => deleteDoc(doc(db, 'shorts', s.id))} className="text-rose-600 font-bold">
+                  <button type="button" onClick={() => void handleDeleteShortAdmin(s)} className="text-rose-600 font-bold">
                     ডিলিট
                   </button>
                 </div>
@@ -592,7 +1008,7 @@ export function AdminPanelView({
               {pages.map((pg) => (
                 <div key={pg.id} className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 text-xs">
                   <span>Page: {pg.name}</span>
-                  <button type="button" onClick={() => deleteDoc(doc(db, 'pages', pg.id))} className="text-rose-600 font-bold">
+                  <button type="button" onClick={() => void handleDeletePageAdmin(pg)} className="text-rose-600 font-bold">
                     ডিলিট
                   </button>
                 </div>
@@ -600,7 +1016,7 @@ export function AdminPanelView({
               {groups.map((g) => (
                 <div key={g.id} className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 text-xs">
                   <span>Group: {g.name}</span>
-                  <button type="button" onClick={() => deleteDoc(doc(db, 'groups', g.id))} className="text-rose-600 font-bold">
+                  <button type="button" onClick={() => void handleDeleteGroupAdmin(g)} className="text-rose-600 font-bold">
                     ডিলিট
                   </button>
                 </div>
@@ -628,7 +1044,7 @@ export function AdminPanelView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => deleteDoc(doc(db, 'marketplace', m.id))}
+                    onClick={() => void handleDeleteMarketplaceAdmin(m)}
                     className="px-3 py-1 rounded-full bg-rose-600 text-white font-semibold"
                   >
                     ডিলিট
@@ -1022,6 +1438,217 @@ export function AdminPanelView({
                   </div>
                 </div>
               ))}
+            </div>
+          </div>
+        )}
+
+        {tab === 'storage' && (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold flex items-center gap-2">
+                  <Cloud className="w-4 h-4 text-[#0866FF]" />
+                  <span>Telefy Cloud স্টোরেজ ও ব্যাকআপ আর্কিটেকচার</span>
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Firebase শুধুমাত্র Auth ও অ্যাকাউন্ট মেটাডেটার জন্য; সকল ছবি, ভিডিও, শর্টস ও JSON ব্যাকআপ Telefy Cloud প্রক্সি দিয়ে সংরক্ষিত হয়।
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void refreshTelefyStatus()}
+                disabled={statusLoading}
+                className="px-3 py-1.5 rounded-full bg-slate-100 dark:bg-slate-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${statusLoading ? 'animate-spin' : ''}`} />
+                <span>স্ট্যাটাস রিফ্রেশ</span>
+              </button>
+            </div>
+
+            {/* Connection & Metrics */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1">
+                <div className="text-xs text-slate-500">Telefy Cloud সংযোগ</div>
+                {statusLoading && !telefyStatus ? (
+                  <div className="text-sm font-bold text-slate-400">যাচাই হচ্ছে...</div>
+                ) : telefyStatus?.connected ? (
+                  <div className="text-sm font-bold text-emerald-600 flex items-center gap-1.5">
+                    <Check className="w-4 h-4" /> সংযুক্ত (Connected)
+                  </div>
+                ) : (
+                  <div className="text-sm font-bold text-rose-600 flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4" /> কনফিগার বাকি
+                  </div>
+                )}
+                <div className="text-[11px] text-slate-500">
+                  সীমা: ছবি {telefyStatus?.maxImageMB ?? 10}MB · ভিডিও {telefyStatus?.maxVideoMB ?? 50}MB
+                </div>
+                {telefyStatus?.authSource && telefyStatus.authSource !== 'none' && (
+                  <div className="text-[11px] text-slate-500 truncate">
+                    টোকেন সোর্স:{' '}
+                    <span className="font-mono font-semibold">
+                      {telefyStatus.authSource === 'vercel-connect'
+                        ? `Vercel Connect (${telefyStatus.connector || 'telefy.in/32528703'})`
+                        : 'TELEFY_API_KEY'}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1">
+                <div className="text-xs text-slate-500">সক্রিয় Telefy মিডিয়া ফাইল</div>
+                <div className="text-xl font-bold font-mono-num">{activeTelefyUrls.length}</div>
+                <div className="text-[11px] text-slate-500">পোস্ট, শর্টস, স্টোরি, পেজ, গ্রুপ ও প্রোফাইল</div>
+              </div>
+
+              <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1">
+                <div className="text-xs text-slate-500">মোট সংরক্ষিত ব্যাকআপ</div>
+                <div className="text-xl font-bold font-mono-num">
+                  {backupMeta?.totalBackups ?? backupMeta?.backups?.length ?? 0}
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  সর্বশেষ:{' '}
+                  {backupMeta?.backups?.[0]?.createdAt
+                    ? new Date(backupMeta.backups[0].createdAt).toLocaleString('bn-BD')
+                    : 'এখনো ব্যাকআপ নেই'}
+                </div>
+              </div>
+            </div>
+
+            {statusError && (
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300">
+                {statusError}
+              </div>
+            )}
+
+            {telefyStatus && !telefyStatus.connected && telefyStatus.missingVars.length > 0 && (
+              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-200 space-y-1">
+                <div className="font-bold flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4" /> সার্ভার এনভায়রনমেন্ট ভ্যারিয়েবল অনুপস্থিত
+                </div>
+                <p>
+                  Vercel বা সার্ভার প্রজেক্ট সেটিংসে নিচের সিক্রেটগুলো যোগ করুন:{' '}
+                  <span className="font-mono font-bold">{telefyStatus.missingVars.join(', ')}</span>
+                </p>
+              </div>
+            )}
+
+            {/* Manual Backup Trigger */}
+            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="text-sm font-bold flex items-center gap-1.5">
+                  <Database className="w-4 h-4 text-[#0866FF]" />
+                  <span>ম্যানুয়াল ক্লাউড ব্যাকআপ (JSON Snapshot)</span>
+                </div>
+                <p className="text-xs text-slate-500">
+                  বর্তমান {posts.length}টি পোস্ট, {shorts.length}টি শর্টস, {stories.length}টি স্টোরি, {pages.length + groups.length}টি কমিউনিটি এবং {marketplaceItems.length}টি লিস্টিংয়ের মেটাডেটা ও মিডিয়া রেফারেন্স Telefy Cloud-এ ব্যাকআপ নিন।
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleManualBackup()}
+                disabled={backingUp}
+                className="px-5 h-10 rounded-full bg-[#0866FF] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Cloud className="w-4 h-4" />
+                <span>{backingUp ? 'ব্যাকআপ হচ্ছে...' : 'এখনই ব্যাকআপ নিন'}</span>
+              </button>
+            </div>
+
+            {/* Saved Backups + Restore from Backup */}
+            <div className="space-y-3">
+              <h3 className="text-sm font-bold flex items-center gap-1.5">
+                <RotateCcw className="w-4 h-4 text-[#0866FF]" />
+                <span>ব্যাকআপ ইতিহাস ও রিস্টোর (Restore from Backup)</span>
+              </h3>
+
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  value={restoreFileIdInput}
+                  onChange={(e) => setRestoreFileIdInput(e.target.value)}
+                  placeholder="ব্যাকআপ File ID লিখুন অথবা নিচের তালিকা থেকে প্রিভিউ করুন..."
+                  className="flex-1 min-w-[220px] h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handlePreviewBackup(restoreFileIdInput)}
+                  disabled={previewLoading || !restoreFileIdInput.trim()}
+                  className="px-4 h-10 rounded-full bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {previewLoading ? 'লোড হচ্ছে...' : 'প্রিভিউ দেখুন'}
+                </button>
+              </div>
+
+              {(backupMeta?.backups || []).length === 0 ? (
+                <p className="text-xs text-slate-500">এখনো কোনো Telefy Cloud ব্যাকআপ রেকর্ড নেই।</p>
+              ) : (
+                <div className="space-y-2">
+                  {(backupMeta?.backups || []).map((b) => (
+                    <div
+                      key={b.fileId}
+                      className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-slate-200 dark:border-slate-800 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold font-mono truncate">{b.backupId}</div>
+                        <div className="text-slate-500 truncate">
+                          File ID: <span className="font-mono">{b.fileId}</span> · আইটেম: {b.itemCount} · মিডিয়া: {b.mediaCount ?? 0} ·{' '}
+                          {new Date(b.createdAt).toLocaleString('bn-BD')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handlePreviewBackup(b.fileId)}
+                        disabled={previewLoading}
+                        className="px-3.5 py-1.5 rounded-full bg-[#0866FF]/10 text-[#0866FF] font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        প্রিভিউ ও রিস্টোর
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {backupPreview && (
+                <div className="p-4 rounded-xl border-2 border-[#0866FF]/30 bg-[#0866FF]/5 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-bold">ব্যাকআপ প্রিভিউ: {backupPreview.fileId}</div>
+                      <div className="text-slate-500">
+                        তৈরির সময়:{' '}
+                        {backupPreview.backup.createdAt
+                          ? new Date(backupPreview.backup.createdAt).toLocaleString('bn-BD')
+                          : 'অজানা'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleRestoreMissingContent()}
+                      disabled={restoring}
+                      className="px-4 h-9 rounded-full bg-emerald-600 text-white font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>{restoring ? 'রিস্টোর হচ্ছে...' : 'মিসিং পোস্ট ও শর্টস রিস্টোর করুন'}</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+                    {[
+                      { k: 'পোস্ট', v: backupPreview.backup.posts?.length ?? 0 },
+                      { k: 'শর্টস', v: backupPreview.backup.shorts?.length ?? 0 },
+                      { k: 'স্টোরি', v: backupPreview.backup.stories?.length ?? 0 },
+                      { k: 'পেজ', v: backupPreview.backup.pages?.length ?? 0 },
+                      { k: 'গ্রুপ', v: backupPreview.backup.groups?.length ?? 0 },
+                      { k: 'মিডিয়া রেফ', v: backupPreview.backup.mediaRefs?.length ?? 0 },
+                    ].map((stat) => (
+                      <div key={stat.k} className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                        <div className="text-[11px] text-slate-500">{stat.k}</div>
+                        <div className="text-sm font-bold font-mono-num">{stat.v}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}

@@ -34,7 +34,7 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { db, deleteTelefyMediaBatch, handleFirestoreError, OperationType } from '../firebase';
 import {
   AdCampaign,
   PostComment,
@@ -402,6 +402,7 @@ export function PostCard({
     setMenuOpen(false);
     try {
       await deleteDoc(doc(db, 'posts', post.id));
+      await deleteTelefyMediaBatch([post.mediaURL, ...(post.mediaURLs || [])]);
       onToast('success', 'পোস্টটি ডিলিট করা হয়েছে।');
     } catch {
       onToast('error', 'পোস্ট ডিলিট করা যায়নি।');

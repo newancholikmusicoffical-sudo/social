@@ -34,7 +34,7 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType, uploadMediaFile } from '../firebase';
+import { db, deleteTelefyMediaBatch, deleteTelefyMediaByUrl, handleFirestoreError, OperationType, uploadMediaFile, validateMediaFile } from '../firebase';
 import {
   AdminRevenueEntry,
   GroupItem,
@@ -105,6 +105,7 @@ export function CreatorDashboardView({
   const [verDocNumber, setVerDocNumber] = useState('');
   const [verDocUrl, setVerDocUrl] = useState('');
   const [verDocFile, setVerDocFile] = useState<File | null>(null);
+  const [verProgress, setVerProgress] = useState(0);
   const [verSubmitting, setVerSubmitting] = useState(false);
 
   // Tools states
@@ -283,10 +284,15 @@ export function CreatorDashboardView({
     e.preventDefault();
     if (!verFullName.trim() || !verDocNumber.trim() || verSubmitting) return;
     setVerSubmitting(true);
+    setVerProgress(0);
     try {
       let docUrl = verDocUrl.trim();
       if (verDocFile) {
-        docUrl = await uploadMediaFile(verDocFile, `verifications/${currentUser.uid}`);
+        docUrl = await uploadMediaFile(
+          verDocFile,
+          `verifications/${currentUser.uid}`,
+          (pct) => setVerProgress(pct)
+        );
       }
       const targetName =
         verTargetType === 'page'
@@ -309,6 +315,7 @@ export function CreatorDashboardView({
       setVerDocNumber('');
       setVerDocUrl('');
       setVerDocFile(null);
+      setVerProgress(0);
       onToast('success', 'ব্লু ব্যাজ ভেরিফিকেশন আবেদন জমা দেওয়া হয়েছে!');
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'ভেরিফিকেশন জমা দেওয়া যায়নি।');
@@ -782,10 +789,23 @@ export function CreatorDashboardView({
               <input
                 type="file"
                 accept="image/*"
-                onChange={(e) => setVerDocFile(e.target.files?.[0] || null)}
+                onChange={(e) => {
+                  const f = e.target.files?.[0] || null;
+                  if (!f) { setVerDocFile(null); return; }
+                  try { validateMediaFile(f); setVerDocFile(f); } catch (err) {
+                    setVerDocFile(null);
+                    onToast('error', err instanceof Error ? err.message : 'অবৈধ ছবি ফাইল।');
+                  }
+                }}
                 className="text-xs"
               />
             </div>
+
+            {verProgress > 0 && verProgress < 100 && (
+              <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                <div className="h-full bg-[#0866FF]" style={{ width: `${verProgress}%` }} />
+              </div>
+            )}
 
             <button
               type="submit"
@@ -872,7 +892,10 @@ export function CreatorDashboardView({
                     <span className="font-mono-num text-slate-500">{p.viewsCount || 0} ভিউ</span>
                     <button
                       type="button"
-                      onClick={() => deleteDoc(doc(db, 'posts', p.id))}
+                      onClick={async () => {
+                        await deleteDoc(doc(db, 'posts', p.id));
+                        await deleteTelefyMediaBatch([p.mediaURL, ...(p.mediaURLs || [])]);
+                      }}
                       className="text-rose-500 p-1"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -886,7 +909,10 @@ export function CreatorDashboardView({
                     <span className="font-mono-num text-slate-500">{sh.viewsCount || 0} ভিউ</span>
                     <button
                       type="button"
-                      onClick={() => deleteDoc(doc(db, 'shorts', sh.id))}
+                      onClick={async () => {
+                        await deleteDoc(doc(db, 'shorts', sh.id));
+                        await deleteTelefyMediaByUrl(sh.videoURL);
+                      }}
                       className="text-rose-500 p-1"
                     >
                       <Trash2 className="w-3.5 h-3.5" />

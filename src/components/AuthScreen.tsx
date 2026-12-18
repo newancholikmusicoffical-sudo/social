@@ -1,14 +1,17 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ConfirmationResult,
   createUserWithEmailAndPassword,
+  RecaptchaVerifier,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
+  signInWithPhoneNumber,
   signInWithPopup,
   signInWithRedirect,
   updateProfile,
 } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-import { Eye, EyeOff, Loader2 } from 'lucide-react';
+import { ArrowLeft, Eye, EyeOff, Loader2, Mail, Phone, ShieldCheck } from 'lucide-react';
 import {
   auth,
   BRAND_LOGO_PATH,
@@ -20,6 +23,33 @@ import {
 } from '../firebase';
 import { generateLoginQrCode } from '../utils';
 import { Modal } from './SharedUI';
+
+declare global {
+  interface Window {
+    recaptchaVerifier?: RecaptchaVerifier;
+    recaptchaWidgetId?: number;
+    confirmationResult?: ConfirmationResult;
+    grecaptcha?: {
+      reset: (widgetId?: number) => void;
+    };
+  }
+}
+
+function normalizeE164Phone(rawInput: string): string {
+  const cleaned = rawInput.trim().replace(/[\s()-]/g, '');
+  if (!cleaned) return '';
+  if (cleaned.startsWith('+')) {
+    return `+${cleaned.slice(1).replace(/\D/g, '')}`;
+  }
+  const digits = cleaned.replace(/\D/g, '');
+  if (digits.startsWith('01') && digits.length === 11) {
+    return `+88${digits}`;
+  }
+  if (digits.startsWith('880') && digits.length === 13) {
+    return `+${digits}`;
+  }
+  return digits ? `+${digits}` : '';
+}
 
 /**
  * Deterministic decorative QR matrix pattern styled like the login reference,
@@ -84,10 +114,14 @@ export async function ensureUserDocuments(user: {
   displayName: string | null;
   email: string | null;
   photoURL: string | null;
+  phoneNumber?: string | null;
 }) {
   const userRef = doc(db, 'users', user.uid);
   const privateRef = doc(db, 'users', user.uid, 'private', 'info');
-  const displayName = (user.displayName || user.email?.split('@')[0] || 'Esomaz ব্যবহারকারী').trim();
+  const fallbackPhoneLabel = user.phoneNumber
+    ? `ব্যবহারকারী ${user.phoneNumber.slice(-4)}`
+    : 'Esomaz ব্যবহারকারী';
+  const displayName = (user.displayName || user.email?.split('@')[0] || fallbackPhoneLabel).trim();
   const nameLower = displayName.toLowerCase();
 
   try {
@@ -133,7 +167,7 @@ export async function ensureUserDocuments(user: {
       await setDoc(privateRef, {
         uid: user.uid,
         email: user.email || '',
-        phone: '',
+        phone: user.phoneNumber || '',
         birthday: '',
         walletBalance: 0,
         settings: {
@@ -168,6 +202,11 @@ export async function ensureUserDocuments(user: {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+    } else if (user.phoneNumber && !privSnap.data()?.phone) {
+      await updateDoc(privateRef, {
+        phone: user.phoneNumber,
+        updatedAt: serverTimestamp(),
+      });
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/private/info`);
@@ -179,12 +218,26 @@ export function AuthScreen({
 }: {
   onToast: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
+  const [authMode, setAuthMode] = useState<'email' | 'phone'>('email');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [authError, setAuthError] = useState('');
+
+  // Phone SMS OTP auth state
+  const [phoneInput, setPhoneInput] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [phoneDisplayName, setPhoneDisplayName] = useState('');
+  const [otpSent, setOtpSent] = useState(false);
+  const [sendingOtp, setSendingOtp] = useState(false);
+  const [verifyingOtp, setVerifyingOtp] = useState(false);
+  const [sentPhoneLabel, setSentPhoneLabel] = useState('');
+  const [fictionalTestMode, setFictionalTestMode] = useState(false);
+  const recaptchaContainerRef = useRef<HTMLDivElement | null>(null);
+  const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
+  const confirmationResultRef = useRef<ConfirmationResult | null>(null);
 
   // Sign up modal
   const [signupOpen, setSignupOpen] = useState(false);
@@ -200,6 +253,66 @@ export function AuthScreen({
   const [resetLoading, setResetLoading] = useState(false);
 
   const qrCodeValue = useMemo(() => generateLoginQrCode(), []);
+
+  const clearRecaptcha = () => {
+    try {
+      recaptchaVerifierRef.current?.clear();
+    } catch {
+      // Ignore already-cleared widget errors
+    }
+    recaptchaVerifierRef.current = null;
+    window.recaptchaVerifier = undefined;
+    window.recaptchaWidgetId = undefined;
+    if (recaptchaContainerRef.current) {
+      recaptchaContainerRef.current.innerHTML = '';
+    }
+  };
+
+  useEffect(() => {
+    auth.settings.appVerificationDisabledForTesting = fictionalTestMode;
+
+    if (authMode !== 'phone' || otpSent) {
+      clearRecaptcha();
+      return () => {
+        clearRecaptcha();
+      };
+    }
+
+    let cancelled = false;
+    const initTimer = window.setTimeout(() => {
+      if (cancelled || !recaptchaContainerRef.current || recaptchaVerifierRef.current) return;
+      try {
+        const verifier = new RecaptchaVerifier(auth, recaptchaContainerRef.current, {
+          size: 'normal',
+          'expired-callback': () => {
+            onToast('info', 'reCAPTCHA-র মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় যাচাই করুন।');
+          },
+        });
+        recaptchaVerifierRef.current = verifier;
+        window.recaptchaVerifier = verifier;
+        void verifier
+          .render()
+          .then((widgetId) => {
+            if (!cancelled) {
+              window.recaptchaWidgetId = widgetId;
+            }
+          })
+          .catch(() => {
+            if (!cancelled) {
+              clearRecaptcha();
+            }
+          });
+      } catch {
+        clearRecaptcha();
+      }
+    }, 50);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(initTimer);
+      clearRecaptcha();
+    };
+  }, [authMode, otpSent, fictionalTestMode, onToast]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -304,6 +417,110 @@ export function AuthScreen({
     }
   };
 
+  const ensureRecaptchaVerifier = async (): Promise<RecaptchaVerifier> => {
+    auth.settings.appVerificationDisabledForTesting = fictionalTestMode;
+    if (!recaptchaContainerRef.current) {
+      throw new Error('reCAPTCHA কন্টেইনার পাওয়া যায়নি।');
+    }
+    if (!recaptchaVerifierRef.current) {
+      const verifier = new RecaptchaVerifier(auth, recaptchaContainerRef.current, {
+        size: 'normal',
+        'expired-callback': () => {
+          onToast('info', 'reCAPTCHA-র মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় যাচাই করুন।');
+        },
+      });
+      recaptchaVerifierRef.current = verifier;
+      window.recaptchaVerifier = verifier;
+      const widgetId = await verifier.render();
+      window.recaptchaWidgetId = widgetId;
+    }
+    return recaptchaVerifierRef.current;
+  };
+
+  const resetRecaptchaWidget = async () => {
+    try {
+      if (typeof window.recaptchaWidgetId === 'number' && window.grecaptcha?.reset) {
+        window.grecaptcha.reset(window.recaptchaWidgetId);
+        return;
+      }
+      if (recaptchaVerifierRef.current) {
+        const widgetId = await recaptchaVerifierRef.current.render();
+        window.recaptchaWidgetId = widgetId;
+        window.grecaptcha?.reset(widgetId);
+      }
+    } catch {
+      clearRecaptcha();
+    }
+  };
+
+  const handleSendPhoneOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    const formattedPhone = normalizeE164Phone(phoneInput);
+    if (!/^\+[1-9]\d{7,14}$/.test(formattedPhone)) {
+      setAuthError('সঠিক আন্তর্জাতিক ফরম্যাটে মোবাইল নম্বর দিন (যেমন: +8801712345678 বা +16505553434)।');
+      return;
+    }
+
+    setSendingOtp(true);
+    try {
+      const appVerifier = await ensureRecaptchaVerifier();
+      const confirmationResult = await signInWithPhoneNumber(auth, formattedPhone, appVerifier);
+      confirmationResultRef.current = confirmationResult;
+      window.confirmationResult = confirmationResult;
+      setSentPhoneLabel(formattedPhone);
+      setOtpSent(true);
+      onToast('success', `${formattedPhone} নম্বরে ভেরিফিকেশন কোড পাঠানো হয়েছে!`);
+    } catch (err) {
+      await resetRecaptchaWidget();
+      const msg = mapFirebaseAuthError(err);
+      setAuthError(msg);
+      onToast('error', msg);
+    } finally {
+      setSendingOtp(false);
+    }
+  };
+
+  const handleVerifyPhoneOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    const code = otpCode.trim();
+    const confirmation = confirmationResultRef.current || window.confirmationResult;
+    if (!confirmation) {
+      setAuthError('প্রথমে আপনার মোবাইল নম্বরে SMS কোড পাঠান।');
+      setOtpSent(false);
+      return;
+    }
+    if (!/^\d{6}$/.test(code)) {
+      setAuthError('SMS-এ পাওয়া ৬ সংখ্যার সঠিক কোডটি দিন।');
+      return;
+    }
+
+    setVerifyingOtp(true);
+    try {
+      const result = await confirmation.confirm(code);
+      const customName = phoneDisplayName.trim();
+      if (customName && !result.user.displayName) {
+        await updateProfile(result.user, { displayName: customName });
+      }
+      await ensureUserDocuments({
+        uid: result.user.uid,
+        displayName: result.user.displayName || customName || null,
+        email: result.user.email,
+        photoURL: result.user.photoURL,
+        phoneNumber: result.user.phoneNumber || sentPhoneLabel,
+      });
+      clearRecaptcha();
+      onToast('success', 'ফোন নম্বর দিয়ে লগইন সফল হয়েছে!');
+    } catch (err) {
+      const msg = mapFirebaseAuthError(err);
+      setAuthError(msg);
+      onToast('error', msg);
+    } finally {
+      setVerifyingOtp(false);
+    }
+  };
+
   return (
     <div className="min-h-screen w-full flex flex-col lg:flex-row bg-white dark:bg-slate-950">
       {/* Right Login Panel placed first on mobile so users can log in immediately */}
@@ -311,7 +528,7 @@ export function AuthScreen({
         <div className="hidden lg:block" />
 
         <div className="w-full max-w-[400px] mx-auto">
-          <div className="flex flex-col items-center text-center mb-7">
+          <div className="flex flex-col items-center text-center mb-6">
             <img
               src={BRAND_LOGO_PATH}
               alt="Esomaz"
@@ -322,65 +539,211 @@ export function AuthScreen({
             </h1>
           </div>
 
+          {/* Auth Method Tabs */}
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 mb-4">
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('email');
+                setAuthError('');
+              }}
+              className={`h-9 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                authMode === 'email'
+                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Mail className="w-3.5 h-3.5" />
+              <span>ইমেইল ও পাসওয়ার্ড</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('phone');
+                setAuthError('');
+              }}
+              className={`h-9 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                authMode === 'phone'
+                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Phone className="w-3.5 h-3.5" />
+              <span>ফোন নম্বর (SMS)</span>
+            </button>
+          </div>
+
           {authError && (
             <div className="mb-4 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:text-rose-200">
               {authError}
             </div>
           )}
 
-          <form onSubmit={handleLogin} className="space-y-3.5">
-            <div>
-              <input
-                type="text"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="ইমেইল অথবা মোবাইল নম্বর"
-                autoComplete="email"
-                className="w-full h-13 px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 text-[15px] focus:outline-none focus:border-[#0866FF] focus:ring-2 focus:ring-[#0866FF]/15 transition"
-              />
-            </div>
+          {authMode === 'email' ? (
+            <>
+              <form onSubmit={handleLogin} className="space-y-3.5">
+                <div>
+                  <input
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="ইমেইল ঠিকানা"
+                    autoComplete="email"
+                    className="w-full h-13 px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 text-[15px] focus:outline-none focus:border-[#0866FF] focus:ring-2 focus:ring-[#0866FF]/15 transition"
+                  />
+                </div>
 
-            <div className="relative">
-              <input
-                type={showPass ? 'text' : 'password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="পাসওয়ার্ড"
-                autoComplete="current-password"
-                className="w-full h-13 px-4 pr-12 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 text-[15px] focus:outline-none focus:border-[#0866FF] focus:ring-2 focus:ring-[#0866FF]/15 transition"
-              />
+                <div className="relative">
+                  <input
+                    type={showPass ? 'text' : 'password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="পাসওয়ার্ড"
+                    autoComplete="current-password"
+                    className="w-full h-13 px-4 pr-12 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 text-[15px] focus:outline-none focus:border-[#0866FF] focus:ring-2 focus:ring-[#0866FF]/15 transition"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPass((v) => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                    aria-label={showPass ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
+                  >
+                    {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full h-12 rounded-full bg-[#0866FF] hover:bg-[#0756D6] active:scale-[0.99] text-white font-semibold text-[15px] transition flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
+                >
+                  {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>{loading ? 'লগইন হচ্ছে...' : 'লগইন করুন'}</span>
+                </button>
+              </form>
+
+              <div className="mt-4 text-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetEmail(email);
+                    setResetOpen(true);
+                  }}
+                  className="text-sm font-medium text-slate-700 dark:text-slate-300 hover:text-[#0866FF] hover:underline cursor-pointer"
+                >
+                  পাসওয়ার্ড ভুলে গেছেন?
+                </button>
+              </div>
+            </>
+          ) : !otpSent ? (
+            <form onSubmit={handleSendPhoneOtp} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                  মোবাইল নম্বর (দেশের কোডসহ)
+                </label>
+                <input
+                  type="tel"
+                  value={phoneInput}
+                  onChange={(e) => setPhoneInput(e.target.value)}
+                  placeholder="+8801712345678 অথবা 01712345678"
+                  autoComplete="tel"
+                  required
+                  className="w-full h-12 px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 text-[15px] focus:outline-none focus:border-[#0866FF] focus:ring-2 focus:ring-[#0866FF]/15 transition"
+                />
+                <p className="mt-1.5 text-[11px] text-slate-500 leading-relaxed">
+                  ফোন সাইন-ইন ব্যবহার করলে ভেরিফিকেশনের জন্য আপনার নম্বরে একটি SMS পাঠানো হতে পারে এবং স্ট্যান্ডার্ড ক্যারিয়ার SMS রেট প্রযোজ্য হতে পারে।
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-2.5 flex justify-center min-h-[82px] items-center overflow-x-auto">
+                <div ref={recaptchaContainerRef} id="recaptcha-container" />
+              </div>
+
+              <label className="flex items-center gap-2 text-[11px] text-slate-500 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={fictionalTestMode}
+                  onChange={(e) => {
+                    setFictionalTestMode(e.target.checked);
+                    clearRecaptcha();
+                  }}
+                  className="rounded border-slate-300 text-[#0866FF] focus:ring-[#0866FF]"
+                />
+                <span>ফিকশনাল টেস্ট নম্বর মোড (Firebase Console টেস্ট নম্বরের জন্য reCAPTCHA বাইপাস)</span>
+              </label>
+
+              <button
+                type="submit"
+                disabled={sendingOtp}
+                className="w-full h-12 rounded-full bg-[#0866FF] hover:bg-[#0756D6] active:scale-[0.99] text-white font-semibold text-[15px] transition flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
+              >
+                {sendingOtp && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{sendingOtp ? 'SMS কোড পাঠানো হচ্ছে...' : 'ভেরিফিকেশন কোড পাঠান'}</span>
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleVerifyPhoneOtp} className="space-y-3.5">
+              <div className="rounded-xl bg-[#0866FF]/5 border border-[#0866FF]/20 px-3.5 py-2.5 text-xs text-slate-700 dark:text-slate-200 flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#0866FF] shrink-0" />
+                <span>
+                  <strong className="font-mono">{sentPhoneLabel}</strong> নম্বরে পাঠানো ৬ সংখ্যার SMS কোডটি নিচে লিখুন।
+                </span>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                  ৬ সংখ্যার ভেরিফিকেশন কোড (OTP)
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={otpCode}
+                  onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="123456"
+                  autoComplete="one-time-code"
+                  required
+                  className="w-full h-12 px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white tracking-[0.35em] text-center font-mono text-lg font-bold focus:outline-none focus:border-[#0866FF]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                  আপনার নাম (নতুন অ্যাকাউন্ট হলে ঐচ্ছিক)
+                </label>
+                <input
+                  type="text"
+                  value={phoneDisplayName}
+                  onChange={(e) => setPhoneDisplayName(e.target.value)}
+                  placeholder="যেমন: রাফি আহমেদ"
+                  className="w-full h-11 px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm focus:outline-none focus:border-[#0866FF]"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={verifyingOtp || otpCode.length < 6}
+                className="w-full h-12 rounded-full bg-[#0866FF] hover:bg-[#0756D6] text-white font-semibold text-[15px] transition flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
+              >
+                {verifyingOtp && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{verifyingOtp ? 'যাচাই হচ্ছে...' : 'কোড যাচাই ও লগইন করুন'}</span>
+              </button>
+
               <button
                 type="button"
-                onClick={() => setShowPass((v) => !v)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                aria-label={showPass ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
+                onClick={() => {
+                  clearRecaptcha();
+                  setOtpSent(false);
+                  setOtpCode('');
+                  setAuthError('');
+                }}
+                className="w-full h-10 rounded-full border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>নম্বর পরিবর্তন বা পুনরায় কোড পাঠান</span>
               </button>
-            </div>
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full h-12 rounded-full bg-[#0866FF] hover:bg-[#0756D6] active:scale-[0.99] text-white font-semibold text-[15px] transition flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
-            >
-              {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-              <span>{loading ? 'লগইন হচ্ছে...' : 'লগইন করুন'}</span>
-            </button>
-          </form>
-
-          <div className="mt-4 text-center">
-            <button
-              type="button"
-              onClick={() => {
-                setResetEmail(email);
-                setResetOpen(true);
-              }}
-              className="text-sm font-medium text-slate-700 dark:text-slate-300 hover:text-[#0866FF] hover:underline cursor-pointer"
-            >
-              পাসওয়ার্ড ভুলে গেছেন?
-            </button>
-          </div>
+            </form>
+          )}
 
           <div className="my-5 flex items-center gap-3">
             <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />

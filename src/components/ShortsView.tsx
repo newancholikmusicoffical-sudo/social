@@ -24,7 +24,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { db, uploadMediaFile } from '../firebase';
+import { db, deleteTelefyMediaByUrl, uploadMediaFile, validateMediaFile } from '../firebase';
 import { PostComment, ShortItem, UserProfile } from '../types';
 import { extractYouTubeId, formatRelativeTime, sortByNewest } from '../utils';
 import { Modal, UserAvatar, VerifiedBadge } from './SharedUI';
@@ -190,7 +190,20 @@ export function ShortsView({
             <input
               type="file"
               accept="video/*"
-              onChange={(e) => setVideoFile(e.target.files?.[0] || null)}
+              onChange={(e) => {
+                const chosen = e.target.files?.[0] || null;
+                if (!chosen) {
+                  setVideoFile(null);
+                  return;
+                }
+                try {
+                  validateMediaFile(chosen);
+                  setVideoFile(chosen);
+                } catch (err) {
+                  setVideoFile(null);
+                  onToast('error', err instanceof Error ? err.message : 'অবৈধ ভিডিও ফাইল।');
+                }
+              }}
               className="w-full text-xs"
             />
           </div>
@@ -318,6 +331,7 @@ function ShortCard({
   const handleDelete = async () => {
     try {
       await deleteDoc(doc(db, 'shorts', short.id));
+      await deleteTelefyMediaByUrl(short.videoURL);
       onToast('success', 'শর্টস মুছে ফেলা হয়েছে।');
     } catch {
       onToast('error', 'মুছে ফেলা যায়নি।');

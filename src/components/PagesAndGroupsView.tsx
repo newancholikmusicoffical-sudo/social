@@ -20,10 +20,11 @@ import {
   Send,
   Shield,
   Trash2,
+  UploadCloud,
   UserPlus,
   Users,
 } from 'lucide-react';
-import { db } from '../firebase';
+import { db, deleteTelefyMediaBatch, uploadMediaFile, validateMediaFile } from '../firebase';
 import { GroupItem, PageItem, PostItem, UserProfile } from '../types';
 import { PostCard } from './PostCard';
 import { Modal, UserAvatar, VerifiedBadge } from './SharedUI';
@@ -63,6 +64,9 @@ export function PagesAndGroupsView({
   const [description, setDescription] = useState('');
   const [profileImage, setProfileImage] = useState('');
   const [coverImage, setCoverImage] = useState('');
+  const [profileFile, setProfileFile] = useState<File | null>(null);
+  const [coverFile, setCoverFile] = useState<File | null>(null);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const [groupPrivacy, setGroupPrivacy] = useState<'public' | 'private'>('public');
   const [saving, setSaving] = useState(false);
 
@@ -103,6 +107,9 @@ export function PagesAndGroupsView({
     setDescription('');
     setProfileImage('');
     setCoverImage('');
+    setProfileFile(null);
+    setCoverFile(null);
+    setUploadProgress(0);
     setGroupPrivacy('public');
   };
 
@@ -114,6 +121,9 @@ export function PagesAndGroupsView({
     setDescription(active.description || '');
     setProfileImage(active.profileImage || '');
     setCoverImage(active.coverImage || '');
+    setProfileFile(null);
+    setCoverFile(null);
+    setUploadProgress(0);
     if (selectedGroup) setGroupPrivacy(selectedGroup.privacy || 'public');
     setEditOpen(true);
   };
@@ -122,14 +132,23 @@ export function PagesAndGroupsView({
     e.preventDefault();
     if (!name.trim() || !category.trim()) return;
     setSaving(true);
+    setUploadProgress(0);
     try {
+      const folder = `${mode}/${currentUser.uid}`;
+      const finalProfileUrl = profileFile
+        ? await uploadMediaFile(profileFile, folder, (pct) => setUploadProgress(pct))
+        : profileImage.trim();
+      const finalCoverUrl = coverFile
+        ? await uploadMediaFile(coverFile, folder, (pct) => setUploadProgress(pct))
+        : coverImage.trim();
+
       if (mode === 'pages') {
         const ref = await addDoc(collection(db, 'pages'), {
           name: name.trim(),
           category: category.trim(),
           description: description.trim(),
-          profileImage: profileImage.trim(),
-          coverImage: coverImage.trim(),
+          profileImage: finalProfileUrl,
+          coverImage: finalCoverUrl,
           creatorId: currentUser.uid,
           creatorName: currentUser.displayName,
           admins: [currentUser.uid],
@@ -147,8 +166,8 @@ export function PagesAndGroupsView({
           name: name.trim(),
           category: category.trim(),
           description: description.trim(),
-          profileImage: profileImage.trim(),
-          coverImage: coverImage.trim(),
+          profileImage: finalProfileUrl,
+          coverImage: finalCoverUrl,
           creatorId: currentUser.uid,
           creatorName: currentUser.displayName,
           admins: [currentUser.uid],
@@ -164,8 +183,11 @@ export function PagesAndGroupsView({
       }
       resetForm();
       setCreateOpen(false);
-    } catch {
-      onToast('error', `${mode === 'pages' ? 'পেজ' : 'গ্রুপ'} তৈরি করা যায়নি।`);
+    } catch (err) {
+      onToast(
+        'error',
+        err instanceof Error ? err.message : `${mode === 'pages' ? 'পেজ' : 'গ্রুপ'} তৈরি করা যায়নি।`
+      );
     } finally {
       setSaving(false);
     }
@@ -176,22 +198,46 @@ export function PagesAndGroupsView({
     const active = selectedPage || selectedGroup;
     if (!active || !name.trim() || !category.trim()) return;
     setSaving(true);
+    setUploadProgress(0);
     try {
+      const folder = `${mode}/${currentUser.uid}`;
+      const finalProfileUrl = profileFile
+        ? await uploadMediaFile(profileFile, folder, (pct) => setUploadProgress(pct))
+        : profileImage.trim();
+      const finalCoverUrl = coverFile
+        ? await uploadMediaFile(coverFile, folder, (pct) => setUploadProgress(pct))
+        : coverImage.trim();
+
       const col = mode === 'pages' ? 'pages' : 'groups';
       const payload: Record<string, unknown> = {
         name: name.trim(),
         category: category.trim(),
         description: description.trim(),
-        profileImage: profileImage.trim(),
-        coverImage: coverImage.trim(),
+        profileImage: finalProfileUrl,
+        coverImage: finalCoverUrl,
         updatedAt: serverTimestamp(),
       };
       if (mode === 'groups') payload.privacy = groupPrivacy;
       await updateDoc(doc(db, col, active.id), payload);
+
+      const replacedUrls: string[] = [];
+      if (profileFile && active.profileImage && active.profileImage !== finalProfileUrl) {
+        replacedUrls.push(active.profileImage);
+      }
+      if (coverFile && active.coverImage && active.coverImage !== finalCoverUrl) {
+        replacedUrls.push(active.coverImage);
+      }
+      if (replacedUrls.length > 0) {
+        await deleteTelefyMediaBatch(replacedUrls);
+      }
+
+      setProfileFile(null);
+      setCoverFile(null);
+      setUploadProgress(0);
       setEditOpen(false);
       onToast('success', 'তথ্য আপডেট করা হয়েছে!');
-    } catch {
-      onToast('error', 'আপডেট করা যায়নি।');
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'আপডেট করা যায়নি।');
     } finally {
       setSaving(false);
     }
@@ -199,7 +245,14 @@ export function PagesAndGroupsView({
 
   const handleDelete = async (id: string) => {
     try {
+      const target =
+        mode === 'pages'
+          ? pages.find((p) => p.id === id)
+          : groups.find((g) => g.id === id);
       await deleteDoc(doc(db, mode === 'pages' ? 'pages' : 'groups', id));
+      if (target) {
+        await deleteTelefyMediaBatch([target.profileImage, target.coverImage]);
+      }
       onSelectId(null);
       onToast('success', `${mode === 'pages' ? 'পেজ' : 'গ্রুপ'} ডিলিট করা হয়েছে।`);
     } catch {
@@ -505,20 +558,63 @@ export function PagesAndGroupsView({
               placeholder="বিবরণ"
               className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
             />
-            <input
-              type="url"
-              value={profileImage}
-              onChange={(e) => setProfileImage(e.target.value)}
-              placeholder="প্রোফাইল ইমেজ URL"
-              className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-            />
-            <input
-              type="url"
-              value={coverImage}
-              onChange={(e) => setCoverImage(e.target.value)}
-              placeholder="কভার ইমেজ URL"
-              className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-            />
+            <div className="space-y-2">
+              <label className="flex items-center gap-2 h-10 px-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold cursor-pointer">
+                <UploadCloud className="w-4 h-4 text-[#0866FF]" />
+                <span>{profileFile ? profileFile.name : 'প্রোফাইল ছবি আপলোড (Telefy Cloud)'}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] || null;
+                    if (!f) { setProfileFile(null); return; }
+                    try { validateMediaFile(f); setProfileFile(f); } catch (err) {
+                      setProfileFile(null);
+                      onToast('error', err instanceof Error ? err.message : 'অবৈধ ছবি ফাইল।');
+                    }
+                  }}
+                />
+              </label>
+              <input
+                type="url"
+                value={profileImage}
+                onChange={(e) => setProfileImage(e.target.value)}
+                placeholder="অথবা প্রোফাইল ইমেজ URL"
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+              />
+            </div>
+            <div className="space-y-2">
+              <label className="flex items-center gap-2 h-10 px-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold cursor-pointer">
+                <UploadCloud className="w-4 h-4 text-[#0866FF]" />
+                <span>{coverFile ? coverFile.name : 'কভার ছবি আপলোড (Telefy Cloud)'}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] || null;
+                    if (!f) { setCoverFile(null); return; }
+                    try { validateMediaFile(f); setCoverFile(f); } catch (err) {
+                      setCoverFile(null);
+                      onToast('error', err instanceof Error ? err.message : 'অবৈধ ছবি ফাইল।');
+                    }
+                  }}
+                />
+              </label>
+              <input
+                type="url"
+                value={coverImage}
+                onChange={(e) => setCoverImage(e.target.value)}
+                placeholder="অথবা কভার ইমেজ URL"
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+              />
+            </div>
+            {uploadProgress > 0 && uploadProgress < 100 && (
+              <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                <div className="h-full bg-[#0866FF]" style={{ width: `${uploadProgress}%` }} />
+              </div>
+            )}
             <button
               type="submit"
               disabled={saving}
@@ -730,20 +826,63 @@ export function PagesAndGroupsView({
             placeholder="বিবরণ লিখুন..."
             className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
           />
-          <input
-            type="url"
-            value={profileImage}
-            onChange={(e) => setProfileImage(e.target.value)}
-            placeholder="প্রোফাইল ইমেজ URL (ঐচ্ছিক)"
-            className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-          />
-          <input
-            type="url"
-            value={coverImage}
-            onChange={(e) => setCoverImage(e.target.value)}
-            placeholder="কভার ইমেজ URL (ঐচ্ছিক)"
-            className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-          />
+          <div className="space-y-2">
+            <label className="flex items-center gap-2 h-10 px-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold cursor-pointer">
+              <UploadCloud className="w-4 h-4 text-[#0866FF]" />
+              <span>{profileFile ? profileFile.name : 'প্রোফাইল ছবি আপলোড (ঐচ্ছিক)'}</span>
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0] || null;
+                  if (!f) { setProfileFile(null); return; }
+                  try { validateMediaFile(f); setProfileFile(f); } catch (err) {
+                    setProfileFile(null);
+                    onToast('error', err instanceof Error ? err.message : 'অবৈধ ছবি ফাইল।');
+                  }
+                }}
+              />
+            </label>
+            <input
+              type="url"
+              value={profileImage}
+              onChange={(e) => setProfileImage(e.target.value)}
+              placeholder="অথবা প্রোফাইল ইমেজ URL (ঐচ্ছিক)"
+              className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+            />
+          </div>
+          <div className="space-y-2">
+            <label className="flex items-center gap-2 h-10 px-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold cursor-pointer">
+              <UploadCloud className="w-4 h-4 text-[#0866FF]" />
+              <span>{coverFile ? coverFile.name : 'কভার ছবি আপলোড (ঐচ্ছিক)'}</span>
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0] || null;
+                  if (!f) { setCoverFile(null); return; }
+                  try { validateMediaFile(f); setCoverFile(f); } catch (err) {
+                    setCoverFile(null);
+                    onToast('error', err instanceof Error ? err.message : 'অবৈধ ছবি ফাইল।');
+                  }
+                }}
+              />
+            </label>
+            <input
+              type="url"
+              value={coverImage}
+              onChange={(e) => setCoverImage(e.target.value)}
+              placeholder="অথবা কভার ইমেজ URL (ঐচ্ছিক)"
+              className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+            />
+          </div>
+          {uploadProgress > 0 && uploadProgress < 100 && (
+            <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+              <div className="h-full bg-[#0866FF]" style={{ width: `${uploadProgress}%` }} />
+            </div>
+          )}
           {mode === 'groups' && (
             <select
               value={groupPrivacy}

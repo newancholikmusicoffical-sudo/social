@@ -18,8 +18,9 @@ import {
   ShoppingBag,
   Star,
   Trash2,
+  UploadCloud,
 } from 'lucide-react';
-import { db } from '../firebase';
+import { db, deleteTelefyMediaBatch, uploadMediaFile, validateMediaFile } from '../firebase';
 import { MarketplaceItem, UserProfile } from '../types';
 import { MARKETPLACE_CATEGORIES } from '../utils';
 import { Modal, UserAvatar, VerifiedBadge } from './SharedUI';
@@ -56,6 +57,8 @@ export function MarketplaceView({
   const [description, setDescription] = useState('');
   const [phone, setPhone] = useState('');
   const [imageUrl, setImageUrl] = useState('');
+  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const [saving, setSaving] = useState(false);
 
   const openCreate = () => {
@@ -68,6 +71,8 @@ export function MarketplaceView({
     setDescription('');
     setPhone('');
     setImageUrl('');
+    setImageFile(null);
+    setUploadProgress(0);
     setCreateOpen(true);
   };
 
@@ -81,6 +86,8 @@ export function MarketplaceView({
     setDescription(item.description || '');
     setPhone(item.phone || '');
     setImageUrl(item.imageURLs?.[0] || '');
+    setImageFile(null);
+    setUploadProgress(0);
     setCreateOpen(true);
   };
 
@@ -92,8 +99,17 @@ export function MarketplaceView({
       return;
     }
     setSaving(true);
+    setUploadProgress(0);
     try {
-      const urls = imageUrl.trim() ? [imageUrl.trim()] : [];
+      let resolvedUrl = imageUrl.trim();
+      if (imageFile) {
+        resolvedUrl = await uploadMediaFile(
+          imageFile,
+          `marketplace/${currentUser.uid}`,
+          (pct) => setUploadProgress(pct)
+        );
+      }
+      const urls = resolvedUrl ? [resolvedUrl] : [];
       if (editingItem) {
         await updateDoc(doc(db, 'marketplace', editingItem.id), {
           title: title.trim(),
@@ -106,6 +122,9 @@ export function MarketplaceView({
           imageURLs: urls,
           updatedAt: serverTimestamp(),
         });
+        if (imageFile && editingItem.imageURLs?.[0] && editingItem.imageURLs[0] !== resolvedUrl) {
+          await deleteTelefyMediaBatch([editingItem.imageURLs[0]]);
+        }
         onToast('success', 'পণ্যের তথ্য আপডেট করা হয়েছে!');
       } else {
         await addDoc(collection(db, 'marketplace'), {
@@ -128,9 +147,11 @@ export function MarketplaceView({
         });
         onToast('success', 'পণ্য মার্কেটপ্লেসে যুক্ত হয়েছে!');
       }
+      setImageFile(null);
+      setUploadProgress(0);
       setCreateOpen(false);
-    } catch {
-      onToast('error', 'পণ্য সেভ করা যায়নি।');
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'পণ্য সেভ করা যায়নি।');
     } finally {
       setSaving(false);
     }
@@ -149,9 +170,10 @@ export function MarketplaceView({
     }
   };
 
-  const deleteItem = async (id: string) => {
+  const deleteItem = async (item: MarketplaceItem) => {
     try {
-      await deleteDoc(doc(db, 'marketplace', id));
+      await deleteDoc(doc(db, 'marketplace', item.id));
+      await deleteTelefyMediaBatch(item.imageURLs || []);
       setDetailItem(null);
       onToast('success', 'পণ্যটি মুছে ফেলা হয়েছে।');
     } catch {
@@ -389,7 +411,7 @@ export function MarketplaceView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => deleteItem(detailItem.id)}
+                  onClick={() => deleteItem(detailItem)}
                   className="px-3.5 py-2 rounded-full bg-rose-50 dark:bg-rose-950/30 text-rose-600 text-xs font-semibold flex items-center gap-1"
                 >
                   <Trash2 className="w-3.5 h-3.5" /> ডিলিট
@@ -462,13 +484,49 @@ export function MarketplaceView({
             placeholder="যোগাযোগের নম্বর (ঐচ্ছিক)"
             className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
           />
-          <input
-            type="url"
-            value={imageUrl}
-            onChange={(e) => setImageUrl(e.target.value)}
-            placeholder="পণ্যের ছবির URL"
-            className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-          />
+          <div className="space-y-2">
+            <label className="flex items-center justify-center gap-2 h-10 px-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold cursor-pointer hover:border-[#0866FF]">
+              <UploadCloud className="w-4 h-4 text-[#0866FF]" />
+              <span>{imageFile ? imageFile.name : 'পণ্যের ছবি আপলোড করুন (Telefy Cloud)'}</span>
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const chosen = e.target.files?.[0] || null;
+                  if (!chosen) {
+                    setImageFile(null);
+                    return;
+                  }
+                  try {
+                    validateMediaFile(chosen);
+                    setImageFile(chosen);
+                  } catch (err) {
+                    setImageFile(null);
+                    onToast('error', err instanceof Error ? err.message : 'অবৈধ ছবি ফাইল।');
+                  }
+                }}
+              />
+            </label>
+            <input
+              type="url"
+              value={imageUrl}
+              onChange={(e) => setImageUrl(e.target.value)}
+              placeholder="অথবা পণ্যের ছবির URL দিন (ঐচ্ছিক)"
+              className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+            />
+            {uploadProgress > 0 && uploadProgress < 100 && (
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px] font-semibold text-[#0866FF] font-mono-num">
+                  <span>ছবি আপলোড হচ্ছে...</span>
+                  <span>{uploadProgress}%</span>
+                </div>
+                <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                  <div className="h-full bg-[#0866FF]" style={{ width: `${uploadProgress}%` }} />
+                </div>
+              </div>
+            )}
+          </div>
           <textarea
             value={description}
             onChange={(e) => setDescription(e.target.value)}

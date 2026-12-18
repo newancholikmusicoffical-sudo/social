@@ -32,7 +32,7 @@ import {
 } from 'lucide-react';
 import {
   db,
-  getExternalUploadProvider,
+  deleteTelefyMediaByUrl,
   handleFirestoreError,
   OperationType,
   uploadMediaFile,
@@ -114,7 +114,7 @@ export function FeedView({
   const [mediaFile, setMediaFile] = useState<File | null>(null);
   const [mediaUrlInput, setMediaUrlInput] = useState('');
   const [mediaMode, setMediaMode] = useState<'none' | 'image' | 'video' | 'short'>('none');
-  const [mediaSource, setMediaSource] = useState<'storage' | 'url' | 'external'>('storage');
+  const [mediaSource, setMediaSource] = useState<'storage' | 'url'>('storage');
   const [mediaUploadError, setMediaUploadError] = useState('');
   const [showLinkBox, setShowLinkBox] = useState(false);
   const [linkUrl, setLinkUrl] = useState('');
@@ -123,7 +123,6 @@ export function FeedView({
   const [showBrandInput, setShowBrandInput] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [posting, setPosting] = useState(false);
-  const externalProvider = useMemo(() => getExternalUploadProvider(), []);
 
   // @mention autocomplete
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
@@ -221,8 +220,7 @@ export function FeedView({
         finalMediaUrl = await uploadMediaFile(
           mediaFile,
           `posts/${currentUser.uid}`,
-          (pct) => setUploadProgress(pct),
-          { preferExternal: mediaSource === 'external' }
+          (pct) => setUploadProgress(pct)
         );
         finalMediaType = mediaFile.type.startsWith('video/')
           ? mediaMode === 'short'
@@ -388,6 +386,7 @@ export function FeedView({
   const handleDeleteStory = async (story: StoryItem) => {
     try {
       await deleteDoc(doc(db, 'stories', story.id));
+      await deleteTelefyMediaByUrl(story.mediaURL);
       setActiveStory(null);
       onToast('info', 'স্টোরি মুছে ফেলা হয়েছে।');
     } catch {
@@ -639,22 +638,6 @@ export function FeedView({
                 >
                   সরাসরি URL
                 </button>
-                {externalProvider && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMediaSource('external');
-                      setMediaUploadError('');
-                    }}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
-                      mediaSource === 'external'
-                        ? 'bg-[#0866FF] text-white'
-                        : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700'
-                    }`}
-                  >
-                    {externalProvider === 'cloudinary' ? 'Cloudinary' : 'ImgBB'}
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -696,11 +679,7 @@ export function FeedView({
               <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                 <label className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer text-center hover:border-[#0866FF] inline-flex items-center justify-center gap-1.5">
                   <UploadCloud className="w-4 h-4 text-[#0866FF]" />
-                  <span>
-                    {mediaSource === 'external'
-                      ? `${externalProvider === 'cloudinary' ? 'Cloudinary' : 'ImgBB'}-তে ফাইল বাছুন`
-                      : 'ফাইল নির্বাচন করুন'}
-                  </span>
+                  <span>ফাইল নির্বাচন করুন</span>
                   <input
                     type="file"
                     accept={mediaMode === 'image' ? 'image/*' : 'video/*'}
@@ -738,11 +717,17 @@ export function FeedView({
             )}
 
             {uploadProgress > 0 && uploadProgress < 100 && (
-              <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
-                <div
-                  className="h-full bg-[#0866FF] transition-all"
-                  style={{ width: `${uploadProgress}%` }}
-                />
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px] font-semibold text-[#0866FF] font-mono-num">
+                  <span>Telefy Cloud-এ আপলোড হচ্ছে...</span>
+                  <span>{uploadProgress}%</span>
+                </div>
+                <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                  <div
+                    className="h-full bg-[#0866FF] transition-all"
+                    style={{ width: `${uploadProgress}%` }}
+                  />
+                </div>
               </div>
             )}
 
@@ -772,18 +757,6 @@ export function FeedView({
                   >
                     আবার চেষ্টা করুন
                   </button>
-                  {externalProvider && mediaSource !== 'external' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMediaSource('external');
-                        setMediaUploadError('');
-                      }}
-                      className="px-3 py-1 rounded-full bg-slate-800 text-white text-[11px] font-bold cursor-pointer"
-                    >
-                      {externalProvider === 'cloudinary' ? 'Cloudinary ব্যবহার করুন' : 'ImgBB ব্যবহার করুন'}
-                    </button>
-                  )}
                 </div>
               </div>
             )}

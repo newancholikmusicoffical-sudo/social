@@ -1442,6 +1442,7 @@ export default function App() {
                     allUsers={allUsers}
                     posts={posts}
                     shorts={shorts}
+                    stories={stories}
                     pages={pages}
                     groups={groups}
                     marketplaceItems={marketplaceItems}
