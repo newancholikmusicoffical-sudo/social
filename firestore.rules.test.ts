@@ -1,0 +1,103 @@
+/**
+ * Security verification specification tests for Bondhumela Firestore Rules.
+ * Covers the Dirty Dozen adversarial payloads defined in security_spec.md.
+ */
+
+export const DIRTY_DOZEN_CASES = [
+  {
+    name: '1. Spoofed Post Author',
+    collection: 'posts',
+    operation: 'create',
+    auth: { uid: 'attacker_uid', email_verified: true },
+    payload: { authorId: 'victim_uid', authorName: 'Attacker', text: 'Spoof', mediaType: 'none', privacy: 'public' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '2. Self-Verification Shadow Update',
+    collection: 'users/attacker_uid',
+    operation: 'update',
+    auth: { uid: 'attacker_uid', email_verified: true },
+    payload: { isVerified: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '3. Self-Balance Shadow Update',
+    collection: 'users/attacker_uid/private/info',
+    operation: 'update',
+    auth: { uid: 'attacker_uid', email_verified: true },
+    payload: { walletBalance: 99999 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '4. Unverified Admin Email Spoof',
+    collection: 'settings/paymentConfig',
+    operation: 'write',
+    auth: { uid: 'spoof_uid', email: 'newancholikmusicoffical@gmail.com', email_verified: false },
+    payload: { bkashNumber: '01700000000' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '5. Private PII Blanket Read',
+    collection: 'users/victim_uid/private/info',
+    operation: 'get',
+    auth: { uid: 'attacker_uid', email_verified: true },
+    payload: null,
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '6. Private Chat Message Eavesdropping',
+    collection: 'chats/userA_userB/messages/msg1',
+    operation: 'get',
+    auth: { uid: 'userC', email_verified: true },
+    payload: null,
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '7. Self Ad Approval',
+    collection: 'ads/ad1',
+    operation: 'update',
+    auth: { uid: 'advertiser_uid', email_verified: true },
+    payload: { status: 'approved' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '8. Oversized Path ID Poisoning',
+    collection: `posts/${'a'.repeat(300)}`,
+    operation: 'create',
+    auth: { uid: 'attacker_uid', email_verified: true },
+    payload: { authorId: 'attacker_uid', authorName: 'A', mediaType: 'none', privacy: 'public' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '9. Oversized Post Text Value Poisoning',
+    collection: 'posts/post1',
+    operation: 'update',
+    auth: { uid: 'author_uid', email_verified: true },
+    payload: { text: 'x'.repeat(10000) },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '10. Immutable createdAt Tampering',
+    collection: 'posts/post1',
+    operation: 'update',
+    auth: { uid: 'author_uid', email_verified: true },
+    payload: { createdAt: '2020-01-01T00:00:00Z' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '11. Non-Creator Page Deletion',
+    collection: 'pages/page1',
+    operation: 'delete',
+    auth: { uid: 'random_uid', email_verified: true },
+    payload: null,
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '12. Unscoped Verification Request List',
+    collection: 'verificationRequests',
+    operation: 'list',
+    auth: { uid: 'random_uid', email_verified: true },
+    payload: null,
+    expected: 'PERMISSION_DENIED',
+  },
+];

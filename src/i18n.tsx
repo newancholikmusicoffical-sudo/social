@@ -1,0 +1,309 @@
+import React, { createContext, useContext, useEffect, useState } from 'react';
+import { LanguageCode } from './types';
+
+export const LANGUAGE_OPTIONS: { code: LanguageCode; label: string; native: string }[] = [
+  { code: 'bn', label: 'Bengali', native: 'বাংলা' },
+  { code: 'en', label: 'English', native: 'English' },
+  { code: 'hi', label: 'Hindi', native: 'हिन्दी' },
+  { code: 'ur', label: 'Urdu', native: 'اردو' },
+  { code: 'ar', label: 'Arabic', native: 'العربية' },
+  { code: 'es', label: 'Spanish', native: 'Español' },
+  { code: 'fr', label: 'French', native: 'Français' },
+];
+
+type Dict = Record<string, string>;
+
+const DICTIONARY: Record<LanguageCode, Dict> = {
+  bn: {
+    brand: 'বন্ধুমেলা',
+    home: 'হোম',
+    shorts: 'শর্টস',
+    friends: 'বন্ধুরা',
+    postAction: 'পোস্ট করুন',
+    notifications: 'নোটিফিকেশন',
+    menu: 'মেনু',
+    pages: 'পেজ',
+    groups: 'গ্রুপ',
+    marketplace: 'মার্কেটপ্লেস',
+    adsManager: 'অ্যাডস ম্যানেজার',
+    creatorDashboard: 'ক্রিয়েটর ড্যাশবোর্ড',
+    messages: 'মেসেজ',
+    saved: 'সেভড',
+    settingsPrivacy: 'সেটিংস ও প্রাইভেসি',
+    helpSupport: 'হেল্প ও সাপোর্ট',
+    language: 'ভাষা',
+    adminPanel: 'অ্যাডমিন প্যানেল',
+    logout: 'লগ আউট',
+    searchPlaceholder: 'বন্ধুমেলা-তে মানুষ, পোস্ট, পেজ খুঁজুন...',
+    whatsOnYourMind: 'আপনার মনে কী আছে? বন্ধুদের সাথে শেয়ার করুন...',
+    publishPost: 'পোস্ট প্রকাশ করুন',
+    like: 'লাইক',
+    comment: 'কমেন্ট',
+    share: 'শেয়ার করুন',
+    noPostsYet: 'এখনো কোনো পোস্ট নেই। প্রথম পোস্টটি আপনিই করুন!',
+    noResults: 'কোনো ফলাফল পাওয়া যায়নি।',
+    loading: 'লোড হচ্ছে...',
+    save: 'সেভ করুন',
+    cancel: 'বাতিল',
+    delete: 'ডিলিট',
+    edit: 'এডিট করুন',
+  },
+  en: {
+    brand: 'Bondhumela',
+    home: 'Home',
+    shorts: 'Shorts',
+    friends: 'Friends',
+    postAction: 'Post',
+    notifications: 'Notifications',
+    menu: 'Menu',
+    pages: 'Pages',
+    groups: 'Groups',
+    marketplace: 'Marketplace',
+    adsManager: 'Ads Manager',
+    creatorDashboard: 'Creator Dashboard',
+    messages: 'Messages',
+    saved: 'Saved',
+    settingsPrivacy: 'Settings & Privacy',
+    helpSupport: 'Help & Support',
+    language: 'Language',
+    adminPanel: 'Admin Panel',
+    logout: 'Log out',
+    searchPlaceholder: 'Search people, posts, pages on Bondhumela...',
+    whatsOnYourMind: "What's on your mind? Share with friends...",
+    publishPost: 'Publish Post',
+    like: 'Like',
+    comment: 'Comment',
+    share: 'Share',
+    noPostsYet: 'No posts yet. Be the first to share!',
+    noResults: 'No results found.',
+    loading: 'Loading...',
+    save: 'Save',
+    cancel: 'Cancel',
+    delete: 'Delete',
+    edit: 'Edit',
+  },
+  hi: {
+    brand: 'बंधुमेला',
+    home: 'होम',
+    shorts: 'शॉर्ट्स',
+    friends: 'दोस्त',
+    postAction: 'पोस्ट करें',
+    notifications: 'सूचनाएं',
+    menu: 'मेनू',
+    pages: 'पेज',
+    groups: 'ग्रुप',
+    marketplace: 'मार्केटप्लेस',
+    adsManager: 'ऐड्स मैनेजर',
+    creatorDashboard: 'क्रिएटर डैशबोर्ड',
+    messages: 'मैसेज',
+    saved: 'सेव्ड',
+    settingsPrivacy: 'सेटिंग्स और प्राइवेसी',
+    helpSupport: 'सहायता और समर्थन',
+    language: 'भाषा',
+    adminPanel: 'एडमिन पैनल',
+    logout: 'लॉग आउट',
+    searchPlaceholder: 'लोग, पोस्ट, पेज खोजें...',
+    whatsOnYourMind: 'आपके मन में क्या है?',
+    publishPost: 'पोस्ट प्रकाशित करें',
+    like: 'लाइक',
+    comment: 'कमेंट',
+    share: 'शेयर करें',
+    noPostsYet: 'अभी तक कोई पोस्ट नहीं है।',
+    noResults: 'कोई परिणाम नहीं मिला।',
+    loading: 'लोड हो रहा है...',
+    save: 'सहेजें',
+    cancel: 'रद्द करें',
+    delete: 'हटाएं',
+    edit: 'संपादित करें',
+  },
+  ur: {
+    brand: 'بندھومیلا',
+    home: 'ہوم',
+    shorts: 'شارٹس',
+    friends: 'دوست',
+    postAction: 'پوسٹ کریں',
+    notifications: 'اطلاعات',
+    menu: 'مینو',
+    pages: 'پیجز',
+    groups: 'گروپس',
+    marketplace: 'مارکیٹ پلیس',
+    adsManager: 'ایڈز مینیجر',
+    creatorDashboard: 'کریئیٹر ڈیش بورڈ',
+    messages: 'پیغامات',
+    saved: 'محفوظ شدہ',
+    settingsPrivacy: 'سیٹنگز اور پرائیویسی',
+    helpSupport: 'مدد اور سپورٹ',
+    language: 'زبان',
+    adminPanel: 'ایڈمن پینل',
+    logout: 'لاگ آؤٹ',
+    searchPlaceholder: 'لوگ، پوسٹس، پیجز تلاش کریں...',
+    whatsOnYourMind: 'آپ کے ذہن میں کیا ہے؟',
+    publishPost: 'پوسٹ شائع کریں',
+    like: 'لائیک',
+    comment: 'کمنٹ',
+    share: 'شیئر کریں',
+    noPostsYet: 'ابھی تک کوئی پوسٹ نہیں ہے۔',
+    noResults: 'کوئی نتیجہ نہیں ملا۔',
+    loading: 'لوڈ ہو رہا ہے...',
+    save: 'محفوظ کریں',
+    cancel: 'منسوخ کریں',
+    delete: 'حذف کریں',
+    edit: 'ترمیم کریں',
+  },
+  ar: {
+    brand: 'بوندوميلا',
+    home: 'الرئيسية',
+    shorts: 'شورتس',
+    friends: 'الأصدقاء',
+    postAction: 'نشر',
+    notifications: 'الإشعارات',
+    menu: 'القائمة',
+    pages: 'الصفحات',
+    groups: 'المجموعات',
+    marketplace: 'المتجر',
+    adsManager: 'مدير الإعلانات',
+    creatorDashboard: 'لوحة المنشئ',
+    messages: 'الرسائل',
+    saved: 'المحفوظات',
+    settingsPrivacy: 'الإعدادات والخصوصية',
+    helpSupport: 'المساعدة والدعم',
+    language: 'اللغة',
+    adminPanel: 'لوحة الإدارة',
+    logout: 'تسجيل الخروج',
+    searchPlaceholder: 'ابحث عن أشخاص ومنشورات...',
+    whatsOnYourMind: 'بم تفكر؟ شارك أصدقاءك...',
+    publishPost: 'نشر المنشور',
+    like: 'إعجاب',
+    comment: 'تعليق',
+    share: 'مشاركة',
+    noPostsYet: 'لا توجد منشورات بعد.',
+    noResults: 'لم يتم العثور على نتائج.',
+    loading: 'جارٍ التحميل...',
+    save: 'حفظ',
+    cancel: 'إلغاء',
+    delete: 'حذف',
+    edit: 'تعديل',
+  },
+  es: {
+    brand: 'Bondhumela',
+    home: 'Inicio',
+    shorts: 'Shorts',
+    friends: 'Amigos',
+    postAction: 'Publicar',
+    notifications: 'Notificaciones',
+    menu: 'Menú',
+    pages: 'Páginas',
+    groups: 'Grupos',
+    marketplace: 'Mercado',
+    adsManager: 'Anuncios',
+    creatorDashboard: 'Panel de Creador',
+    messages: 'Mensajes',
+    saved: 'Guardado',
+    settingsPrivacy: 'Configuración y Privacidad',
+    helpSupport: 'Ayuda y Soporte',
+    language: 'Idioma',
+    adminPanel: 'Panel Admin',
+    logout: 'Cerrar sesión',
+    searchPlaceholder: 'Buscar personas, publicaciones, páginas...',
+    whatsOnYourMind: '¿Qué estás pensando?',
+    publishPost: 'Publicar',
+    like: 'Me gusta',
+    comment: 'Comentar',
+    share: 'Compartir',
+    noPostsYet: 'Aún no hay publicaciones.',
+    noResults: 'No se encontraron resultados.',
+    loading: 'Cargando...',
+    save: 'Guardar',
+    cancel: 'Cancelar',
+    delete: 'Eliminar',
+    edit: 'Editar',
+  },
+  fr: {
+    brand: 'Bondhumela',
+    home: 'Accueil',
+    shorts: 'Shorts',
+    friends: 'Amis',
+    postAction: 'Publier',
+    notifications: 'Notifications',
+    menu: 'Menu',
+    pages: 'Pages',
+    groups: 'Groupes',
+    marketplace: 'Marketplace',
+    adsManager: 'Publicités',
+    creatorDashboard: 'Tableau Créateur',
+    messages: 'Messages',
+    saved: 'Enregistré',
+    settingsPrivacy: 'Paramètres et Confidentialité',
+    helpSupport: 'Aide et Support',
+    language: 'Langue',
+    adminPanel: 'Panneau Admin',
+    logout: 'Déconnexion',
+    searchPlaceholder: 'Rechercher personnes, publications...',
+    whatsOnYourMind: 'À quoi pensez-vous ?',
+    publishPost: 'Publier',
+    like: "J'aime",
+    comment: 'Commenter',
+    share: 'Partager',
+    noPostsYet: 'Aucune publication pour le moment.',
+    noResults: 'Aucun résultat trouvé.',
+    loading: 'Chargement...',
+    save: 'Enregistrer',
+    cancel: 'Annuler',
+    delete: 'Supprimer',
+    edit: 'Modifier',
+  },
+};
+
+interface LanguageContextValue {
+  lang: LanguageCode;
+  setLang: (code: LanguageCode) => void;
+  t: (key: string) => string;
+}
+
+const LanguageContext = createContext<LanguageContextValue>({
+  lang: 'bn',
+  setLang: () => undefined,
+  t: (k) => k,
+});
+
+export function LanguageProvider({
+  children,
+  initialLang,
+}: {
+  children: React.ReactNode;
+  initialLang?: LanguageCode;
+}) {
+  const [lang, setLangState] = useState<LanguageCode>(() => {
+    const saved = localStorage.getItem('bondhumela_lang') as LanguageCode | null;
+    if (saved && DICTIONARY[saved]) return saved;
+    return initialLang || 'bn';
+  });
+
+  useEffect(() => {
+    if (initialLang && DICTIONARY[initialLang]) {
+      setLangState(initialLang);
+    }
+  }, [initialLang]);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === 'ar' || lang === 'ur' ? 'rtl' : 'ltr';
+  }, [lang]);
+
+  const setLang = (code: LanguageCode) => {
+    setLangState(code);
+    localStorage.setItem('bondhumela_lang', code);
+  };
+
+  const t = (key: string) => DICTIONARY[lang]?.[key] || DICTIONARY.bn[key] || key;
+
+  return (
+    <LanguageContext.Provider value={{ lang, setLang, t }}>
+      {children}
+    </LanguageContext.Provider>
+  );
+}
+
+export function useLanguage() {
+  return useContext(LanguageContext);
+}

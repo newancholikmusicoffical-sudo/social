@@ -1,0 +1,571 @@
+import React, { useMemo, useState } from 'react';
+import {
+  createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signInWithRedirect,
+  updateProfile,
+} from 'firebase/auth';
+import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { Eye, EyeOff, Loader2 } from 'lucide-react';
+import {
+  auth,
+  BRAND_LOGO_PATH,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  LOGIN_BG_PATH,
+  mapFirebaseAuthError,
+  OperationType,
+} from '../firebase';
+import { generateLoginQrCode } from '../utils';
+import { Modal } from './SharedUI';
+
+/**
+ * Deterministic decorative QR matrix pattern styled like the login reference,
+ * with the Bondhumela logo centered in the white square.
+ */
+function LoginQrGraphic({ code }: { code: string }) {
+  const cells = useMemo(() => {
+    const size = 21;
+    const grid: boolean[] = [];
+    let seed = 0;
+    for (let i = 0; i < code.length; i++) seed += code.charCodeAt(i) * (i + 7);
+    for (let r = 0; r < size; r++) {
+      for (let c = 0; c < size; c++) {
+        const inFinderTL = r < 7 && c < 7;
+        const inFinderTR = r < 7 && c >= size - 7;
+        const inFinderBL = r >= size - 7 && c < 7;
+        const inCenterLogo = r >= 7 && r <= 13 && c >= 7 && c <= 13;
+        if (inCenterLogo) {
+          grid.push(false);
+          continue;
+        }
+        if (inFinderTL || inFinderTR || inFinderBL) {
+          const lr = r >= size - 7 ? r - (size - 7) : r;
+          const lc = c >= size - 7 ? c - (size - 7) : c;
+          const border = lr === 0 || lr === 6 || lc === 0 || lc === 6;
+          const inner = lr >= 2 && lr <= 4 && lc >= 2 && lc <= 4;
+          grid.push(border || inner);
+        } else {
+          seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+          grid.push(seed % 11 > 4);
+        }
+      }
+    }
+    return grid;
+  }, [code]);
+
+  return (
+    <div className="relative w-44 h-44 sm:w-48 sm:h-48 rounded-2xl bg-white p-3.5 shadow-xl flex items-center justify-center">
+      <div className="grid grid-cols-21 gap-[1px] w-full h-full">
+        {cells.map((filled, idx) => (
+          <span
+            key={idx}
+            className={filled ? 'bg-slate-900 rounded-[1px]' : 'bg-transparent'}
+          />
+        ))}
+      </div>
+      <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+        <div className="w-11 h-11 rounded-full bg-white p-1 shadow-md flex items-center justify-center">
+          <img
+            src={BRAND_LOGO_PATH}
+            alt="বন্ধুমেলা লোগো"
+            className="w-full h-full rounded-full object-cover"
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export async function ensureUserDocuments(user: {
+  uid: string;
+  displayName: string | null;
+  email: string | null;
+  photoURL: string | null;
+}) {
+  const userRef = doc(db, 'users', user.uid);
+  const privateRef = doc(db, 'users', user.uid, 'private', 'info');
+  const displayName = (user.displayName || user.email?.split('@')[0] || 'বন্ধুমেলা ব্যবহারকারী').trim();
+  const nameLower = displayName.toLowerCase();
+
+  try {
+    const snap = await getDoc(userRef);
+    if (!snap.exists()) {
+      await setDoc(userRef, {
+        uid: user.uid,
+        displayName,
+        nameLower,
+        username: (user.email?.split('@')[0] || user.uid.slice(0, 8)).toLowerCase().replace(/[^a-z0-9_]/g, ''),
+        photoURL: user.photoURL || '',
+        coverURL: '',
+        bio: '',
+        work: '',
+        education: '',
+        currentCity: '',
+        relationshipStatus: '',
+        linkedAccounts: {},
+        isVerified: false,
+        isBanned: false,
+        isProfileLocked: false,
+        monetizationStatus: 'none',
+        totalViews: 0,
+        followersCount: 0,
+        friendsCount: 0,
+        isOnline: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(userRef, {
+        isOnline: true,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);
+  }
+
+  try {
+    const privSnap = await getDoc(privateRef);
+    if (!privSnap.exists()) {
+      await setDoc(privateRef, {
+        uid: user.uid,
+        email: user.email || '',
+        phone: '',
+        birthday: '',
+        walletBalance: 0,
+        settings: {
+          darkMode: 'light',
+          language: 'bn',
+          defaultPrivacy: 'public',
+          friendRequestAudience: 'everyone',
+          friendsListPrivacy: 'public',
+          showOnlineStatus: true,
+          hideReactionCounts: false,
+          twoFactorEnabled: false,
+          loginAlerts: true,
+          savedLogin: true,
+          autoplayVideos: true,
+          videoQuality: 'auto',
+          soundsEnabled: true,
+          dailyTimeLimitMinutes: 0,
+          quietMode: false,
+          captionsEnabled: true,
+          reducedMotion: false,
+          reviewTags: false,
+          storyPrivacy: 'friends',
+          shortsDefaultAudience: 'public',
+          moderationBadWords: [],
+          notifLikes: true,
+          notifComments: true,
+          notifFriendRequests: true,
+          notifMessages: true,
+          notifEmail: true,
+          notifPush: true,
+        },
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/private/info`);
+  }
+}
+
+export function AuthScreen({
+  onToast,
+}: {
+  onToast: (type: 'success' | 'error' | 'info', text: string) => void;
+}) {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPass, setShowPass] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
+  const [authError, setAuthError] = useState('');
+
+  // Sign up modal
+  const [signupOpen, setSignupOpen] = useState(false);
+  const [signupName, setSignupName] = useState('');
+  const [signupEmail, setSignupEmail] = useState('');
+  const [signupPassword, setSignupPassword] = useState('');
+  const [signupLoading, setSignupLoading] = useState(false);
+  const [signupError, setSignupError] = useState('');
+
+  // Forgot password modal
+  const [resetOpen, setResetOpen] = useState(false);
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetLoading, setResetLoading] = useState(false);
+
+  const qrCodeValue = useMemo(() => generateLoginQrCode(), []);
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !password) {
+      setAuthError('ইমেইল এবং পাসওয়ার্ড দিন।');
+      return;
+    }
+    setLoading(true);
+    try {
+      const cred = await signInWithEmailAndPassword(auth, trimmedEmail, password);
+      await ensureUserDocuments(cred.user);
+      onToast('success', 'বন্ধুমেলা-তে স্বাগতম!');
+    } catch (err) {
+      const msg = mapFirebaseAuthError(err);
+      setAuthError(msg);
+      onToast('error', msg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setAuthError('');
+    setGoogleLoading(true);
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      await ensureUserDocuments(cred.user);
+      onToast('success', 'Google দিয়ে লগইন সফল হয়েছে!');
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        onToast('info', 'পপ-আপ ব্লক হওয়ায় রিডাইরেক্টের মাধ্যমে লগইন শুরু হচ্ছে...');
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirErr) {
+          const msg = mapFirebaseAuthError(redirErr);
+          setAuthError(msg);
+          onToast('error', msg);
+        }
+      } else {
+        const msg = mapFirebaseAuthError(err);
+        setAuthError(msg);
+        onToast('error', msg);
+      }
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
+  const handleSignup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSignupError('');
+    const name = signupName.trim();
+    const mail = signupEmail.trim();
+    if (!name || !mail || signupPassword.length < 6) {
+      setSignupError('পূর্ণ নাম, সঠিক ইমেইল এবং কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড দিন।');
+      return;
+    }
+    setSignupLoading(true);
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, mail, signupPassword);
+      await updateProfile(cred.user, { displayName: name });
+      await ensureUserDocuments({
+        uid: cred.user.uid,
+        displayName: name,
+        email: cred.user.email,
+        photoURL: cred.user.photoURL,
+      });
+      setSignupOpen(false);
+      onToast('success', 'আপনার বন্ধুমেলা অ্যাকাউন্ট তৈরি হয়েছে!');
+    } catch (err) {
+      const msg = mapFirebaseAuthError(err);
+      setSignupError(msg);
+      onToast('error', msg);
+    } finally {
+      setSignupLoading(false);
+    }
+  };
+
+  const handlePasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetEmail = (resetEmail || email).trim();
+    if (!targetEmail) {
+      onToast('error', 'পাসওয়ার্ড রিসেট করার জন্য আপনার ইমেইল লিখুন।');
+      return;
+    }
+    setResetLoading(true);
+    try {
+      await sendPasswordResetEmail(auth, targetEmail);
+      onToast('success', 'পাসওয়ার্ড রিসেট লিংক আপনার ইমেইলে পাঠানো হয়েছে।');
+      setResetOpen(false);
+    } catch (err) {
+      onToast('error', mapFirebaseAuthError(err));
+    } finally {
+      setResetLoading(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen w-full flex flex-col lg:flex-row bg-white dark:bg-slate-950">
+      {/* Right Login Panel placed first on mobile so users can log in immediately */}
+      <div className="order-1 lg:order-2 w-full lg:w-1/2 min-h-[70vh] lg:min-h-screen bg-white dark:bg-slate-950 flex flex-col items-center justify-between px-6 py-8 sm:py-12">
+        <div className="hidden lg:block" />
+
+        <div className="w-full max-w-[400px] mx-auto">
+          <div className="flex flex-col items-center text-center mb-7">
+            <img
+              src={BRAND_LOGO_PATH}
+              alt="বন্ধুমেলা"
+              className="w-15 h-15 rounded-full object-cover shadow-sm mb-4"
+            />
+            <h1 className="text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+              বন্ধুমেলা-তে লগইন করুন
+            </h1>
+          </div>
+
+          {authError && (
+            <div className="mb-4 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:text-rose-200">
+              {authError}
+            </div>
+          )}
+
+          <form onSubmit={handleLogin} className="space-y-3.5">
+            <div>
+              <input
+                type="text"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="ইমেইল অথবা মোবাইল নম্বর"
+                autoComplete="email"
+                className="w-full h-13 px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 text-[15px] focus:outline-none focus:border-[#0866FF] focus:ring-2 focus:ring-[#0866FF]/15 transition"
+              />
+            </div>
+
+            <div className="relative">
+              <input
+                type={showPass ? 'text' : 'password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="পাসওয়ার্ড"
+                autoComplete="current-password"
+                className="w-full h-13 px-4 pr-12 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 text-[15px] focus:outline-none focus:border-[#0866FF] focus:ring-2 focus:ring-[#0866FF]/15 transition"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPass((v) => !v)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                aria-label={showPass ? 'পাসওয়ার্ড লুকান' : 'পাসওয়ার্ড দেখুন'}
+              >
+                {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full h-12 rounded-full bg-[#0866FF] hover:bg-[#0756D6] active:scale-[0.99] text-white font-semibold text-[15px] transition flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
+            >
+              {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>{loading ? 'লগইন হচ্ছে...' : 'লগইন করুন'}</span>
+            </button>
+          </form>
+
+          <div className="mt-4 text-center">
+            <button
+              type="button"
+              onClick={() => {
+                setResetEmail(email);
+                setResetOpen(true);
+              }}
+              className="text-sm font-medium text-slate-700 dark:text-slate-300 hover:text-[#0866FF] hover:underline cursor-pointer"
+            >
+              পাসওয়ার্ড ভুলে গেছেন?
+            </button>
+          </div>
+
+          <div className="my-5 flex items-center gap-3">
+            <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+            <span className="text-xs text-slate-400">অথবা</span>
+            <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+          </div>
+
+          <div className="space-y-3">
+            <button
+              type="button"
+              onClick={handleGoogleSignIn}
+              disabled={googleLoading}
+              className="w-full h-11 rounded-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 font-medium text-sm flex items-center justify-center gap-2.5 transition disabled:opacity-60 cursor-pointer"
+            >
+              {googleLoading ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#EA4335"
+                    d="M12 5c1.6 0 3 .6 4.1 1.6l3.1-3.1C17.3 1.7 14.8 1 12 1 7.4 1 3.5 3.6 1.6 7.4l3.7 2.8C6.2 7.2 8.9 5 12 5z"
+                  />
+                  <path
+                    fill="#4285F4"
+                    d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5c-.3 1.5-1.1 2.8-2.4 3.6l3.7 2.9c2.2-2 3.7-5 3.7-8.7z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.3 14.8c-.2-.8-.4-1.6-.4-2.5s.1-1.7.4-2.5L1.6 7C.6 9 0 11.2 0 13.5s.6 4.5 1.6 6.5l3.7-2.9z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.2 0 6-1.1 8-3l-3.7-2.9c-1.1.7-2.5 1.2-4.3 1.2-3.1 0-5.8-2.1-6.7-5L1.6 17.2C3.5 21.1 7.4 24 12 24z"
+                  />
+                </svg>
+              )}
+              <span>Google দিয়ে চালিয়ে যান</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSignupOpen(true)}
+              className="w-full h-11 rounded-full border border-[#0866FF] text-[#0866FF] hover:bg-[#0866FF]/5 font-semibold text-sm transition cursor-pointer"
+            >
+              নতুন অ্যাকাউন্ট তৈরি করুন
+            </button>
+          </div>
+        </div>
+
+        {/* Bottom Brand Mark (Replaced Meta completely with Bondhumela) */}
+        <div className="pt-8 flex items-center justify-center gap-2 text-slate-700 dark:text-slate-300">
+          <img
+            src={BRAND_LOGO_PATH}
+            alt="বন্ধুমেলা"
+            className="w-5 h-5 rounded-full object-cover"
+          />
+          <span className="text-sm font-bold tracking-tight">বন্ধুমেলা</span>
+        </div>
+      </div>
+
+      {/* Left Lifestyle & QR Panel (50% on desktop, stacked neatly below on mobile) */}
+      <div className="order-2 lg:order-1 relative w-full lg:w-1/2 min-h-[380px] lg:min-h-screen overflow-hidden flex items-center justify-center p-8">
+        <img
+          src={LOGIN_BG_PATH}
+          alt="বন্ধুমেলা কমিউনিটি"
+          className="absolute inset-0 w-full h-full object-cover"
+        />
+        <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/45 to-black/50" />
+
+        <div className="relative z-10 flex flex-col items-center text-center text-white max-w-xs">
+          <h2 className="text-xl sm:text-2xl font-bold mb-5 drop-shadow">
+            মোবাইলে লগইন করা আছে?
+          </h2>
+          <LoginQrGraphic code={qrCodeValue} />
+          <p className="mt-5 text-xs sm:text-sm text-white/90 leading-relaxed">
+            আপনার ফোনের ক্যামেরা দিয়ে QR কোড স্ক্যান করুন এবং লগইন করতে কোডটি দিন।
+          </p>
+          <div className="mt-2.5 text-xl sm:text-2xl font-bold tracking-wider font-mono-num drop-shadow">
+            {qrCodeValue}
+          </div>
+        </div>
+      </div>
+
+      {/* Create New Account Modal */}
+      <Modal
+        open={signupOpen}
+        onClose={() => setSignupOpen(false)}
+        title="নতুন বন্ধুমেলা অ্যাকাউন্ট তৈরি করুন"
+      >
+        <form onSubmit={handleSignup} className="space-y-4">
+          {signupError && (
+            <div className="rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:text-rose-200">
+              {signupError}
+            </div>
+          )}
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+              পূর্ণ নাম
+            </label>
+            <input
+              type="text"
+              value={signupName}
+              onChange={(e) => setSignupName(e.target.value)}
+              placeholder="আপনার নাম লিখুন"
+              required
+              className="w-full h-11 px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:outline-none focus:border-[#0866FF]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+              ইমেইল ঠিকানা
+            </label>
+            <input
+              type="email"
+              value={signupEmail}
+              onChange={(e) => setSignupEmail(e.target.value)}
+              placeholder="example@email.com"
+              required
+              className="w-full h-11 px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:outline-none focus:border-[#0866FF]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+              নতুন পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)
+            </label>
+            <input
+              type="password"
+              value={signupPassword}
+              onChange={(e) => setSignupPassword(e.target.value)}
+              placeholder="পাসওয়ার্ড দিন"
+              minLength={6}
+              required
+              className="w-full h-11 px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:outline-none focus:border-[#0866FF]"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={signupLoading}
+            className="w-full h-11 rounded-full bg-[#0866FF] hover:bg-[#0756D6] text-white font-semibold text-sm flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
+          >
+            {signupLoading && <Loader2 className="w-4 h-4 animate-spin" />}
+            <span>{signupLoading ? 'তৈরি হচ্ছে...' : 'সাইন আপ করুন'}</span>
+          </button>
+        </form>
+      </Modal>
+
+      {/* Password Reset Modal */}
+      <Modal
+        open={resetOpen}
+        onClose={() => setResetOpen(false)}
+        title="পাসওয়ার্ড রিসেট করুন"
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handlePasswordReset} className="space-y-4">
+          <p className="text-sm text-slate-600 dark:text-slate-300">
+            আপনার অ্যাকাউন্টের ইমেইল দিন। আমরা পাসওয়ার্ড রিসেট করার লিংক পাঠিয়ে দেব।
+          </p>
+          <input
+            type="email"
+            value={resetEmail}
+            onChange={(e) => setResetEmail(e.target.value)}
+            placeholder="আপনার ইমেইল ঠিকানা"
+            required
+            className="w-full h-11 px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:outline-none focus:border-[#0866FF]"
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setResetOpen(false)}
+              className="px-4 py-2 rounded-full border border-slate-200 dark:border-slate-700 text-sm font-medium"
+            >
+              বাতিল
+            </button>
+            <button
+              type="submit"
+              disabled={resetLoading}
+              className="px-5 py-2 rounded-full bg-[#0866FF] text-white text-sm font-semibold flex items-center gap-2 disabled:opacity-60"
+            >
+              {resetLoading && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>রিসেট লিংক পাঠান</span>
+            </button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+}

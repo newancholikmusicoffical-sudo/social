@@ -1,0 +1,6 @@
+{
+  "name": "বন্ধুমেলা (Bondhumela)",
+  "description": "বাংলাদেশের আধুনিক সোশ্যাল মিডিয়া প্ল্যাটফর্ম — বন্ধুমেলা। ছবি, ভিডিও, শর্টস, পেজ, গ্রুপ, মার্কেটপ্লেস, চ্যাট ও মনিটাইজেশন।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
